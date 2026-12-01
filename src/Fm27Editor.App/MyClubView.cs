@@ -22,6 +22,7 @@ public sealed partial class MainWindow
     internal LoadedGameData? MyClubLoadedData => backend.Data;
     internal GameSession MyClubSession => backend.Session;
     internal GraphicsCatalog MyClubGraphics => graphics;
+    internal bool MyClubMetaEnabled => metaToggle.IsChecked == true;
     internal void ShowMyClubMessage(string message) => status.Text = message;
 }
 
@@ -116,6 +117,8 @@ internal sealed class MyClubCompositionView
     Point formationPressPoint;
     MyClubRosterRow? pressedRosterRow;
     Point? pressPoint;
+    int? pressedSubstituteSlot;
+    Point? substitutePressPoint;
     bool updatingPickers;
     bool showPositionTargets;
     bool rosterDragActive;
@@ -344,7 +347,8 @@ internal sealed class MyClubCompositionView
         roster.Columns.Add(Column("Name", nameof(MyClubRosterRow.Name), new DataGridLength(1, DataGridLengthUnitType.Star), 125));
         Numeric("Age", nameof(MyClubRosterRow.DisplayAge), nameof(MyClubRosterRow.Age), 48);
         Numeric("CA", nameof(MyClubRosterRow.Ca), nameof(MyClubRosterRow.Ca), 48);
-        Numeric("MCA", nameof(MyClubRosterRow.DisplayMca), nameof(MyClubRosterRow.Mca), 52);
+        if (window.MyClubMetaEnabled)
+            Numeric("MCA", nameof(MyClubRosterRow.DisplayMca), nameof(MyClubRosterRow.Mca), 52);
         Numeric("PA", nameof(MyClubRosterRow.Pa), nameof(MyClubRosterRow.Pa), 48);
         roster.Columns.Add(Column("Positions", nameof(MyClubRosterRow.Positions), new DataGridLength(1.25, DataGridLengthUnitType.Star), 125));
         ToolGrid.EnableSort(roster, new Dictionary<string, Func<MyClubRosterRow, IComparable?>>
@@ -622,7 +626,7 @@ internal sealed class MyClubCompositionView
         {
             teamPlayers = window.MyClubSession.ReadSquad(team.Address);
             allRows.Clear();
-            allRows.AddRange(teamPlayers.OrderByDescending(p => p.CurrentAbility).Select(p => new MyClubRosterRow(p)));
+            SortRosterRows();
             if (teamPlayers.Count == 0)
             {
                 ShowEmpty(Loc.S("No players found for this team."));
@@ -668,6 +672,27 @@ internal sealed class MyClubCompositionView
         rosterCount.Text = allRows.Count == 0 ? "" : Loc.F("{0:N0} available", rows.Count);
     }
 
+    void SortRosterRows()
+    {
+        var sorted = window.MyClubMetaEnabled
+            ? teamPlayers.OrderByDescending(p => McaCalculator.IsGoalkeeper(p) ? (int?)null : ScoutingMetrics.McaRounded(p))
+                .ThenByDescending(p => p.CurrentAbility)
+            : teamPlayers.OrderByDescending(p => p.CurrentAbility);
+        allRows.Clear();
+        allRows.AddRange(sorted.Select(p => new MyClubRosterRow(p)));
+    }
+
+    internal void RefreshMetaPresentation()
+    {
+        roster.Columns.Clear();
+        ConfigureRoster();
+        SortRosterRows();
+        if (roster.CollectionView is { } view) view.SortDescriptions.Clear();
+        if (teamPlayers.Count > 0) ApplyRosterFilter();
+        RefreshBench();
+        RefreshPitch();
+    }
+
     void AddToBench(PlayerRecord player, int requestedSlot = -1)
     {
         int existingSlot = Array.FindIndex(substitutes, p => p?.Address == player.Address);
@@ -680,12 +705,19 @@ internal sealed class MyClubCompositionView
         if (existingSlot == targetSlot) return;
         if (substitutes[targetSlot] is not null)
         {
-            window.ShowMyClubMessage(Loc.S("That substitute slot is occupied. Remove its player first."));
-            return;
+            if (existingSlot < 0)
+            {
+                window.ShowMyClubMessage(Loc.S("That substitute slot is occupied. Remove its player first."));
+                return;
+            }
+            (substitutes[existingSlot], substitutes[targetSlot]) = (substitutes[targetSlot], substitutes[existingSlot]);
+        }
+        else
+        {
+            if (existingSlot >= 0) substitutes[existingSlot] = null;
+            substitutes[targetSlot] = player;
         }
         assignments.Remove(player.Address);
-        if (existingSlot >= 0) substitutes[existingSlot] = null;
-        substitutes[targetSlot] = player;
         selectedPlayer = null;
         showPositionTargets = false;
         RefreshBench();
@@ -717,18 +749,56 @@ internal sealed class MyClubCompositionView
             row.Children.Add(portrait);
             var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 1 };
             info.Children.Add(new TextBlock { Text = player?.DisplayName ?? Loc.S("Empty"), FontSize = 11, Foreground = player is null ? UiKit.TextMuted : UiKit.TextPrimary, TextTrimming = TextTrimming.CharacterEllipsis });
-            if (player is not null) info.Children.Add(new TextBlock { Text = Loc.F("MCA {0}", McaCalculator.IsGoalkeeper(player) ? "—" : ScoutingMetrics.McaRounded(player).ToString(Inv)), FontSize = 10, Foreground = UiKit.TextMuted });
-            Grid.SetColumn(info, 2);
-            row.Children.Add(info);
             if (player is not null)
             {
-                var remove = new Button { Content = Loc.S("Remove"), Padding = new Thickness(5, 2) };
-                remove.Click += (_, _) => RemoveFromBench(slot);
-                Grid.SetColumn(remove, 3);
-                row.Children.Add(remove);
+                string value = window.MyClubMetaEnabled
+                    ? McaCalculator.IsGoalkeeper(player) ? "—" : ScoutingMetrics.McaRounded(player).ToString(Inv)
+                    : player.CurrentAbility.ToString(Inv);
+                info.Children.Add(new TextBlock { Text = Loc.F("{0} {1}", window.MyClubMetaEnabled ? "MCA" : "CA", value), FontSize = 10, Foreground = UiKit.TextMuted });
             }
+            Grid.SetColumn(info, 2);
+            row.Children.Add(info);
             var slotBorder = new Border { BorderBrush = UiKit.BorderSubtle, BorderThickness = new Thickness(0, 0, 0, 1), Child = row, Padding = new Thickness(2) };
             DragDrop.SetAllowDrop(slotBorder, true);
+            slotBorder.AddHandler(InputElement.PointerPressedEvent, (_, e) =>
+            {
+                if (e.GetCurrentPoint(slotBorder).Properties.IsRightButtonPressed)
+                {
+                    if (substitutes[slot] is not null) RemoveFromBench(slot);
+                    e.Handled = true;
+                    return;
+                }
+                if (player is null || !e.GetCurrentPoint(slotBorder).Properties.IsLeftButtonPressed) return;
+                SelectPlayer(player);
+                pressedSubstituteSlot = slot;
+                substitutePressPoint = e.GetPosition(slotBorder);
+                ShowDragPreview(player, e.GetPosition(dragSurface));
+            }, Avalonia.Interactivity.RoutingStrategies.Tunnel, handledEventsToo: true);
+            slotBorder.AddHandler(InputElement.PointerMovedEvent, async (_, e) =>
+            {
+                if (pressedSubstituteSlot != slot || substitutePressPoint is not { } start
+                    || player is null || !e.GetCurrentPoint(slotBorder).Properties.IsLeftButtonPressed) return;
+                ShowDragPreview(player, e.GetPosition(dragSurface));
+                Point now = e.GetPosition(slotBorder);
+                if (Math.Abs(now.X - start.X) + Math.Abs(now.Y - start.Y) < 9) return;
+                pressedSubstituteSlot = null;
+                substitutePressPoint = null;
+                var data = new DataTransfer();
+                var item = new DataTransferItem();
+                item.Set(PlayerDragFormat, player.Address.ToString("X", Inv));
+                data.Add(item);
+                await DragDrop.DoDragDropAsync(e, data, DragDropEffects.Move);
+                ClearDragPreview();
+            }, Avalonia.Interactivity.RoutingStrategies.Tunnel, handledEventsToo: true);
+            slotBorder.AddHandler(InputElement.PointerReleasedEvent, (_, _) =>
+            {
+                if (pressedSubstituteSlot == slot)
+                {
+                    pressedSubstituteSlot = null;
+                    substitutePressPoint = null;
+                    ClearDragPreview();
+                }
+            }, Avalonia.Interactivity.RoutingStrategies.Tunnel, handledEventsToo: true);
             slotBorder.AddHandler(DragDrop.DragOverEvent, (_, e) =>
                 e.DragEffects = e.DataTransfer.TryGetValue(PlayerDragFormat) is not null ? DragDropEffects.Move : DragDropEffects.None);
             slotBorder.AddHandler(DragDrop.DropEvent, (_, e) =>
@@ -813,7 +883,9 @@ internal sealed class MyClubCompositionView
         else AddPositionSpots();
         if (!buildingFormation) foreach (var item in assignments.Values)
         {
-            var mca = McaCalculator.IsGoalkeeper(item.Player) ? "—" : ScoutingMetrics.McaRounded(item.Player).ToString(Inv);
+            var mca = window.MyClubMetaEnabled
+                ? McaCalculator.IsGoalkeeper(item.Player) ? "—" : ScoutingMetrics.McaRounded(item.Player).ToString(Inv)
+                : item.Player.CurrentAbility.ToString(Inv);
             var text = new StackPanel { Spacing = 1, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
             text.Children.Add(BuildPortrait(item.Player, 34));
             text.Children.Add(new TextBlock { Text = item.Player.DisplayName, FontSize = 9, Foreground = UiKit.TextPrimary, TextTrimming = TextTrimming.CharacterEllipsis, HorizontalAlignment = HorizontalAlignment.Center, MaxWidth = MarkerWidth - 6 });

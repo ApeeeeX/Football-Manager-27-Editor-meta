@@ -1158,6 +1158,7 @@ public sealed partial class MainWindow : Window
             Filter();
         }
         if (playerTabs.Any(tab => ReferenceEquals(tab.Button, activeEntityButton))) RenderEditor();
+        myClubView?.RefreshMetaPresentation();
     }
 
     PlayerFilter BuildCurrentFilter() => new()
