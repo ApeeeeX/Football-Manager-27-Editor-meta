@@ -79,6 +79,12 @@ internal sealed class MyClubCompositionView
     readonly Canvas dragSurface = new() { IsHitTestVisible = false };
     readonly TextBlock formationProgress = new() { Foreground = UiKit.TextMuted, VerticalAlignment = VerticalAlignment.Center };
     readonly Button customFormationButton = new();
+    readonly Button editFormationButton = new();
+    readonly WrapPanel toolsPanel = new() { Orientation = Orientation.Horizontal, ItemSpacing = 8, LineSpacing = 5, Margin = new Thickness(12, 8) };
+    readonly StackPanel formationControlsPanel = new() { Spacing = 8, Margin = new Thickness(8, 2, 12, 8) };
+    readonly Grid squadHeader = new() { ColumnDefinitions = new ColumnDefinitions("Auto,Auto,*,Auto"), ColumnSpacing = 8, Margin = new Thickness(8, 0, 12, 8) };
+    readonly Grid pitchAndBench = new() { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8 };
+    readonly DockPanel substitutePanel = new() { Width = 210, Margin = new Thickness(0), LastChildFill = true };
     readonly TextBox formationName = new() { Watermark = "Formation name…", Width = 150 };
     readonly List<Control> pitchMarkers = [];
     readonly List<Control> positionSpots = [];
@@ -86,6 +92,7 @@ internal sealed class MyClubCompositionView
     readonly TextBlock emptyState = new() { FontSize = 14, Foreground = UiKit.TextMuted, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center, Margin = new Thickness(24) };
     readonly Border pitchHost;
     readonly Grid contentGrid = new();
+    readonly List<Control> dataPanels = [];
     readonly List<MyClubRosterRow> allRows = [];
     readonly Dictionary<ulong, PitchAssignment> assignments = [];
     readonly Dictionary<string, List<MyClubPresetPlayer>> sessionDrafts = new(StringComparer.Ordinal);
@@ -103,9 +110,9 @@ internal sealed class MyClubCompositionView
     Control? draggedMarker;
     Control? draggedFormationSpot;
     Control? dragPreview;
+    Control? formationDragPreview;
     bool draggedMarkerMoved;
     bool draggedFormationSpotMoved;
-    int draggedFormationIndex = -1;
     Point formationPressPoint;
     MyClubRosterRow? pressedRosterRow;
     Point? pressPoint;
@@ -179,12 +186,13 @@ internal sealed class MyClubCompositionView
         Root = BuildRoot();
         ConfigureRoster();
         WireEvents();
-        emptyState.Text = Loc.S("Load Game to view a club squad.");
-        Grid.SetColumnSpan(emptyState, 3);
+        emptyState.Text = Loc.S("Load game data to view this tab.");
+        Grid.SetColumnSpan(emptyState, 2);
         contentGrid.Children.Add(emptyState);
         UpdateFormationUi();
         RefreshBench();
         RefreshPitch();
+        SetUnavailable(true);
     }
 
     Control BuildRoot()
@@ -214,6 +222,9 @@ internal sealed class MyClubCompositionView
             }
             return item;
         });
+        formationPicker.SelectionBoxItemTemplate = new FuncDataTemplate<FormationChoice>((choice, _) => choice is null
+            ? null
+            : new TextBlock { Text = choice.Name, VerticalAlignment = VerticalAlignment.Center });
         RefreshFormationPicker();
         formationPicker.SelectionChanged += (_, _) =>
         {
@@ -239,29 +250,19 @@ internal sealed class MyClubCompositionView
         var deletePreset = new Button { Content = Loc.S("Delete selection") };
         savePreset.Click += (_, _) => SavePreset();
         deletePreset.Click += (_, _) => DeletePreset();
-        var tools = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 8, LineSpacing = 5, Margin = new Thickness(12, 8) };
-        tools.Children.Add(clubLabel); tools.Children.Add(clubPicker);
-        tools.Children.Add(teamLabel); tools.Children.Add(teamPicker);
-        tools.Children.Add(presetLabel); tools.Children.Add(presetPicker);
-        tools.Children.Add(presetName); tools.Children.Add(savePreset); tools.Children.Add(deletePreset);
+        toolsPanel.Children.Add(clubLabel); toolsPanel.Children.Add(clubPicker);
+        toolsPanel.Children.Add(teamLabel); toolsPanel.Children.Add(teamPicker);
+        toolsPanel.Children.Add(presetLabel); toolsPanel.Children.Add(presetPicker);
+        toolsPanel.Children.Add(presetName); toolsPanel.Children.Add(savePreset); toolsPanel.Children.Add(deletePreset);
 
         var pitchTitle = new TextBlock { Text = Loc.S("Team composition"), FontSize = 14, FontWeight = FontWeight.SemiBold, Foreground = UiKit.TextPrimary, VerticalAlignment = VerticalAlignment.Center };
-        var remove = new Button { Content = Loc.S("Remove from pitch"), HorizontalAlignment = HorizontalAlignment.Left };
-        remove.Click += (_, _) => RemoveSelected();
-        var pitchHeader = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 8, LineSpacing = 5, Margin = new Thickness(0, 2, 0, 8) };
+        var pitchHeader = new StackPanel { Margin = new Thickness(0, 2, 0, 8) };
         pitchHeader.Children.Add(pitchTitle);
-        pitchHeader.Children.Add(new TextBlock { Text = Loc.S("Formations"), Foreground = UiKit.TextMuted, VerticalAlignment = VerticalAlignment.Center });
-        pitchHeader.Children.Add(formationPicker);
-        pitchHeader.Children.Add(formationName);
-        pitchHeader.Children.Add(saveFormation);
-        pitchHeader.Children.Add(customFormationButton);
-        pitchHeader.Children.Add(deleteFormation);
-        pitchHeader.Children.Add(remove);
-        pitchHeader.Children.Add(formationProgress);
         var leftPanel = new DockPanel { Margin = new Thickness(12, 0, 8, 12), LastChildFill = true };
         DockPanel.SetDock(pitchHeader, Dock.Top);
         leftPanel.Children.Add(pitchHeader);
-        leftPanel.Children.Add(pitchHost);
+        Grid.SetColumn(pitchHost, 0);
+        pitchAndBench.Children.Add(pitchHost);
 
         var substituteHeader = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Margin = new Thickness(8, 0, 8, 8) };
         substituteHeader.Children.Add(new TextBlock { Text = Loc.S("Substitutes"), FontSize = 14, FontWeight = FontWeight.SemiBold, Foreground = UiKit.TextPrimary, VerticalAlignment = VerticalAlignment.Center });
@@ -269,7 +270,6 @@ internal sealed class MyClubCompositionView
         addSubstitute.Click += (_, _) => { if (selectedPlayer is { } player) AddToBench(player); };
         Grid.SetColumn(addSubstitute, 1);
         substituteHeader.Children.Add(addSubstitute);
-        var substitutePanel = new DockPanel { Margin = new Thickness(4, 0, 8, 12), LastChildFill = true };
         DockPanel.SetDock(substituteHeader, Dock.Top);
         substitutePanel.Children.Add(substituteHeader);
         substituteDropZone.Child = new ScrollViewer { Content = substituteRows, VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto };
@@ -285,26 +285,47 @@ internal sealed class MyClubCompositionView
             e.Handled = true;
         });
         substitutePanel.Children.Add(substituteDropZone);
+        Grid.SetColumn(substitutePanel, 1);
+        pitchAndBench.Children.Add(substitutePanel);
+        leftPanel.Children.Add(pitchAndBench);
 
-        var listHeader = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), ColumnSpacing = 8, Margin = new Thickness(8, 0, 12, 8) };
-        listHeader.Children.Add(new TextBlock { Text = Loc.S("Squad"), FontSize = 14, FontWeight = FontWeight.SemiBold, Foreground = UiKit.TextPrimary, VerticalAlignment = VerticalAlignment.Center });
-        Grid.SetColumn(search, 1);
-        Grid.SetColumn(rosterCount, 2);
-        listHeader.Children.Add(search);
-        listHeader.Children.Add(rosterCount);
+        squadHeader.Children.Add(new TextBlock { Text = Loc.S("Squad"), FontSize = 14, FontWeight = FontWeight.SemiBold, Foreground = UiKit.TextPrimary, VerticalAlignment = VerticalAlignment.Center });
+        editFormationButton.Content = Loc.S("Edit formation");
+        editFormationButton.Click += (_, _) => BeginCustomFormation();
+        Grid.SetColumn(editFormationButton, 1);
+        squadHeader.Children.Add(editFormationButton);
+        Grid.SetColumn(search, 2);
+        Grid.SetColumn(rosterCount, 3);
+        squadHeader.Children.Add(search);
+        squadHeader.Children.Add(rosterCount);
+
+        formationControlsPanel.Children.Add(new TextBlock { Text = Loc.S("Formations"), FontSize = 14, FontWeight = FontWeight.SemiBold, Foreground = UiKit.TextPrimary });
+        var formationActions = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 8, LineSpacing = 5 };
+        formationActions.Children.Add(formationPicker);
+        formationActions.Children.Add(customFormationButton);
+        formationActions.Children.Add(deleteFormation);
+        formationControlsPanel.Children.Add(formationActions);
+        var formationSaveActions = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 8, LineSpacing = 5 };
+        formationSaveActions.Children.Add(formationName);
+        formationSaveActions.Children.Add(saveFormation);
+        formationControlsPanel.Children.Add(formationSaveActions);
+        formationControlsPanel.Children.Add(formationProgress);
         var rightPanel = new DockPanel { Margin = new Thickness(4, 0, 0, 12), LastChildFill = true };
-        DockPanel.SetDock(listHeader, Dock.Top);
-        rightPanel.Children.Add(listHeader);
+        DockPanel.SetDock(formationControlsPanel, Dock.Top);
+        rightPanel.Children.Add(formationControlsPanel);
+        DockPanel.SetDock(squadHeader, Dock.Top);
+        rightPanel.Children.Add(squadHeader);
         rightPanel.Children.Add(roster);
 
-        contentGrid.ColumnDefinitions = new ColumnDefinitions("1.1*,230,1.3*");
+        contentGrid.ColumnDefinitions = new ColumnDefinitions("1.1*,1.3*");
         contentGrid.RowDefinitions = new RowDefinitions("*");
         Grid.SetColumn(leftPanel, 0); contentGrid.Children.Add(leftPanel);
-        Grid.SetColumn(substitutePanel, 1); contentGrid.Children.Add(substitutePanel);
-        Grid.SetColumn(rightPanel, 2); contentGrid.Children.Add(rightPanel);
+        Grid.SetColumn(rightPanel, 1); contentGrid.Children.Add(rightPanel);
+        dataPanels.Add(leftPanel);
+        dataPanels.Add(rightPanel);
         var page = new DockPanel { Background = UiKit.WindowBg };
-        DockPanel.SetDock(tools, Dock.Top);
-        page.Children.Add(tools);
+        DockPanel.SetDock(toolsPanel, Dock.Top);
+        page.Children.Add(toolsPanel);
         page.Children.Add(contentGrid);
         var overlay = new Grid();
         overlay.Children.Add(page);
@@ -442,38 +463,13 @@ internal sealed class MyClubCompositionView
             e.Handled = true;
         });
 
-        pitch.PointerMoved += (_, e) =>
+        pitch.AddHandler(InputElement.PointerMovedEvent, (_, e) =>
         {
-            if (draggedFormationSpot is not null && e.GetCurrentPoint(pitch).Properties.IsLeftButtonPressed)
-            {
-                var now = e.GetPosition(pitch);
-                if (!draggedFormationSpotMoved && Math.Abs(now.X - formationPressPoint.X) + Math.Abs(now.Y - formationPressPoint.Y) < 8) return;
-                draggedFormationSpotMoved = true;
-                MoveFormationSpot(draggedFormationIndex, draggedFormationSpot, now);
-                e.Handled = true;
-                return;
-            }
             if (draggedMarker is null || !e.GetCurrentPoint(pitch).Properties.IsLeftButtonPressed) return;
             MoveMarker(draggedMarker, e.GetPosition(pitch));
-        };
-        pitch.PointerReleased += (_, e) =>
+        }, Avalonia.Interactivity.RoutingStrategies.Bubble, handledEventsToo: true);
+        pitch.AddHandler(InputElement.PointerReleasedEvent, (_, e) =>
         {
-            if (draggedFormationSpot is not null)
-            {
-                bool moved = draggedFormationSpotMoved;
-                if (moved) e.Pointer.Capture(null);
-                draggedFormationSpot = null;
-                draggedFormationIndex = -1;
-                draggedFormationSpotMoved = false;
-                if (moved)
-                {
-                    selectedFormationSlotIndex = null;
-                    SaveCurrentComposition();
-                    RefreshPitch();
-                    e.Handled = true;
-                }
-                if (moved) return;
-            }
             if (draggedMarker is null) return;
             e.Pointer.Capture(null);
             var assignment = assignments.Values.FirstOrDefault(a => ReferenceEquals(a.Marker, draggedMarker));
@@ -488,7 +484,7 @@ internal sealed class MyClubCompositionView
                 RefreshPitch();
             }
             draggedMarkerMoved = false;
-        };
+        }, Avalonia.Interactivity.RoutingStrategies.Bubble, handledEventsToo: true);
     }
 
     public void RefreshFromCurrentGame()
@@ -497,7 +493,7 @@ internal sealed class MyClubCompositionView
         if (data is null)
         {
             if (loadedData is not null) ClearGameState();
-            emptyState.Text = Loc.S("Load Game to view a club squad.");
+            emptyState.Text = Loc.S("Load game data to view this tab.");
             SetUnavailable(true);
             return;
         }
@@ -566,8 +562,8 @@ internal sealed class MyClubCompositionView
 
     void SetUnavailable(bool unavailable)
     {
-        roster.IsVisible = !unavailable;
-        pitchHost.IsVisible = !unavailable;
+        toolsPanel.IsVisible = !unavailable;
+        foreach (var panel in dataPanels) panel.IsVisible = !unavailable;
         emptyState.IsVisible = unavailable;
         rosterCount.Text = "";
         UpdateFormationUi();
@@ -655,11 +651,9 @@ internal sealed class MyClubCompositionView
 
     void ShowEmpty(string message)
     {
-        roster.IsVisible = false;
-        pitchHost.IsVisible = false;
         emptyState.Text = message;
-        emptyState.IsVisible = true;
         if (!contentGrid.Children.Contains(emptyState)) contentGrid.Children.Add(emptyState);
+        SetUnavailable(true);
         rosterCount.Text = "";
     }
 
@@ -817,7 +811,7 @@ internal sealed class MyClubCompositionView
         ClearPositionSpots();
         if (buildingFormation) AddFormationChoiceSpots();
         else AddPositionSpots();
-        foreach (var item in assignments.Values)
+        if (!buildingFormation) foreach (var item in assignments.Values)
         {
             var mca = McaCalculator.IsGoalkeeper(item.Player) ? "—" : ScoutingMetrics.McaRounded(item.Player).ToString(Inv);
             var text = new StackPanel { Spacing = 1, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
@@ -827,8 +821,9 @@ internal sealed class MyClubCompositionView
             var marker = new Border
             {
                 Width = MarkerWidth, Height = MarkerHeight, Padding = new Thickness(4, 3), CornerRadius = new CornerRadius(5),
-                Background = UiKit.Brush("#111827"), BorderBrush = UiKit.Brush("#334155"),
-                BorderThickness = new Thickness(1), Child = text,
+                Background = UiKit.Brush("#111827"),
+                BorderBrush = UiKit.Brush(selectedPlayer?.Position(item.Position) > 10 ? "#4ADE80" : "#334155"),
+                BorderThickness = new Thickness(selectedPlayer?.Position(item.Position) > 10 ? 2 : 1), Child = text,
             };
             item.Marker = marker;
             marker.PointerPressed += (_, e) =>
@@ -848,6 +843,7 @@ internal sealed class MyClubCompositionView
                 selectedPlayer = item.Player;
                 showPositionTargets = true;
                 AddPositionSpots();
+                UpdateOccupiedPositionHighlights();
                 draggedMarkerMoved = false;
                 draggedMarker = marker;
                 e.Pointer.Capture(marker);
@@ -893,15 +889,7 @@ internal sealed class MyClubCompositionView
                 if (selectedPlayer is { } player) Place(player, spot.X, spot.Y, spot.Position);
             };
             int slotIndex = activeFormationSlots.IndexOf(spot);
-            target.PointerPressed += (_, e) =>
-            {
-                if (e.GetCurrentPoint(target).Properties.IsRightButtonPressed)
-                {
-                    RemoveFormationSlot(slotIndex, e);
-                    return;
-                }
-                StartFormationSpotDrag(target, slotIndex, e);
-            };
+            WireFormationSpot(target, slotIndex);
             Canvas.SetLeft(target, spot.X * PitchWidth - 19);
             Canvas.SetTop(target, spot.Y * PitchHeight - 12);
             pitch.Children.Insert(insertAt++, target);
@@ -929,15 +917,7 @@ internal sealed class MyClubCompositionView
             };
             ToolTip.SetTip(target, Loc.S("Drag to move this formation position. Right-click to remove it while building."));
             int index = i;
-            target.PointerPressed += (_, e) =>
-            {
-                if (e.GetCurrentPoint(target).Properties.IsRightButtonPressed)
-                {
-                    RemoveFormationSlot(index, e);
-                    return;
-                }
-                StartFormationSpotDrag(target, index, e);
-            };
+            WireFormationSpot(target, index);
             target.Click += (_, _) =>
             {
                 if (selectedFormationSlotIndex is { } source) MoveFormationSlotTo(source, spot);
@@ -955,9 +935,50 @@ internal sealed class MyClubCompositionView
     {
         if (!e.GetCurrentPoint(target).Properties.IsLeftButtonPressed) return;
         draggedFormationSpot = target;
-        draggedFormationIndex = index;
         formationPressPoint = e.GetPosition(pitch);
         draggedFormationSpotMoved = false;
+        ShowFormationDragPreview(activeFormationSlots[index].Position, e.GetPosition(dragSurface));
+        e.Pointer.Capture(target);
+    }
+
+    void WireFormationSpot(Control target, int index)
+    {
+        target.AddHandler(InputElement.PointerPressedEvent, (_, e) =>
+        {
+            if (e.GetCurrentPoint(target).Properties.IsRightButtonPressed)
+            {
+                RemoveFormationSlot(index, e);
+                return;
+            }
+            StartFormationSpotDrag(target, index, e);
+        }, Avalonia.Interactivity.RoutingStrategies.Bubble, handledEventsToo: true);
+        target.AddHandler(InputElement.PointerMovedEvent, (_, e) =>
+        {
+            if (!ReferenceEquals(draggedFormationSpot, target) || !e.GetCurrentPoint(target).Properties.IsLeftButtonPressed) return;
+            var now = e.GetPosition(pitch);
+            if (index < activeFormationSlots.Count)
+                ShowFormationDragPreview(activeFormationSlots[index].Position, e.GetPosition(dragSurface));
+            if (!draggedFormationSpotMoved && Math.Abs(now.X - formationPressPoint.X) + Math.Abs(now.Y - formationPressPoint.Y) < 8) return;
+            draggedFormationSpotMoved = true;
+            MoveFormationSpot(index, target, now);
+            if (index < activeFormationSlots.Count)
+                ShowFormationDragPreview(activeFormationSlots[index].Position, e.GetPosition(dragSurface));
+            e.Handled = true;
+        }, Avalonia.Interactivity.RoutingStrategies.Bubble, handledEventsToo: true);
+        target.AddHandler(InputElement.PointerReleasedEvent, (_, e) =>
+        {
+            if (!ReferenceEquals(draggedFormationSpot, target)) return;
+            bool moved = draggedFormationSpotMoved;
+            if (moved) e.Pointer.Capture(null);
+            draggedFormationSpot = null;
+            draggedFormationSpotMoved = false;
+            ClearFormationDragPreview();
+            if (!moved) return;
+            selectedFormationSlotIndex = null;
+            SaveCurrentComposition();
+            RefreshPitch();
+            e.Handled = true;
+        }, Avalonia.Interactivity.RoutingStrategies.Bubble, handledEventsToo: true);
     }
 
     void RemoveFormationSlot(int index, PointerPressedEventArgs e)
@@ -1004,15 +1025,7 @@ internal sealed class MyClubCompositionView
                 else if (alreadyAdded) SelectFormationSlot(activeIndex);
                 else if (activeFormationSlots.Count < MaxPitchPlayers) AddFormationSlot(spot);
             };
-            target.PointerPressed += (_, e) =>
-            {
-                if (e.GetCurrentPoint(target).Properties.IsRightButtonPressed && alreadyAdded)
-                {
-                    RemoveFormationSlot(activeIndex, e);
-                    return;
-                }
-                if (alreadyAdded) StartFormationSpotDrag(target, activeIndex, e);
-            };
+            if (alreadyAdded) WireFormationSpot(target, activeIndex);
             Canvas.SetLeft(target, spot.X * PitchWidth - 19);
             Canvas.SetTop(target, spot.Y * PitchHeight - 12);
             pitch.Children.Insert(insertAt++, target);
@@ -1041,11 +1054,17 @@ internal sealed class MyClubCompositionView
                 ? Loc.F("Choose positions: {0}/{1}", activeFormationSlots.Count, MaxPitchPlayers)
                 : Loc.F("Formation ready ({0} positions)", activeFormationSlots.Count);
         customFormationButton.Content = Loc.S(activeFormationSlots.Count == MaxPitchPlayers
-            ? buildingFormation ? "Finish editing" : "Edit formation"
+            ? buildingFormation ? "Confirm" : "Edit formation"
             : "Build formation");
         bool ready = activeFormationSlots.Count == MaxPitchPlayers && !buildingFormation && teamPlayers.Count > 0;
+        substitutePanel.IsVisible = !buildingFormation;
+        pitchAndBench.ColumnDefinitions[1].Width = buildingFormation ? new GridLength(0) : GridLength.Auto;
+        formationControlsPanel.IsVisible = buildingFormation;
+        squadHeader.IsVisible = !buildingFormation;
+        editFormationButton.IsVisible = ready;
         roster.IsEnabled = ready;
         roster.Opacity = ready ? 1 : .42;
+        roster.IsVisible = ready;
         search.IsEnabled = ready;
         if (ready && roster.ItemsSource is null) ApplyRosterFilter();
     }
@@ -1164,6 +1183,50 @@ internal sealed class MyClubCompositionView
         dragPreview = null;
     }
 
+    void ShowFormationDragPreview(PlayerPosition position, Point point)
+    {
+        if (formationDragPreview is null)
+        {
+            formationDragPreview = new Border
+            {
+                Width = 44, Height = 28, CornerRadius = new CornerRadius(5),
+                Background = UiKit.Brush("#174E3C"), BorderBrush = UiKit.Brush("#4ADE80"),
+                BorderThickness = new Thickness(2), IsHitTestVisible = false,
+                Child = new TextBlock
+                {
+                    Text = PositionLabels.Short(position), FontSize = 10, FontWeight = FontWeight.Bold,
+                    Foreground = UiKit.Brush("#BBF7D0"), HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                },
+            };
+            dragSurface.Children.Add(formationDragPreview);
+        }
+        else if (formationDragPreview is Border { Child: TextBlock label })
+        {
+            label.Text = PositionLabels.Short(position);
+        }
+        Canvas.SetLeft(formationDragPreview, point.X + 12);
+        Canvas.SetTop(formationDragPreview, point.Y + 12);
+    }
+
+    void ClearFormationDragPreview()
+    {
+        if (formationDragPreview is null) return;
+        dragSurface.Children.Remove(formationDragPreview);
+        formationDragPreview = null;
+    }
+
+    void UpdateOccupiedPositionHighlights()
+    {
+        foreach (var item in assignments.Values)
+        {
+            if (item.Marker is not Border marker) continue;
+            bool playable = selectedPlayer?.Position(item.Position) > 10;
+            marker.BorderBrush = UiKit.Brush(playable ? "#4ADE80" : "#334155");
+            marker.BorderThickness = new Thickness(playable ? 2 : 1);
+        }
+    }
+
     void ShowDragPreview(PlayerRecord player, Point point)
     {
         if (dragPreview is null)
@@ -1260,14 +1323,6 @@ internal sealed class MyClubCompositionView
             Background = UiKit.SurfaceAlt, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
             Child = content,
         };
-    }
-
-    void RemoveSelected()
-    {
-        if (selectedPlayer is null || !assignments.Remove(selectedPlayer.Address)) return;
-        ApplyRosterFilter();
-        SaveCurrentComposition();
-        RefreshPitch();
     }
 
     void RefreshPresets()
