@@ -24,6 +24,7 @@ public sealed partial class MainWindow
     internal GraphicsCatalog MyClubGraphics => graphics;
     internal bool MyClubMetaEnabled => metaToggle.IsChecked == true;
     internal void ShowMyClubMessage(string message) => status.Text = message;
+    internal Task ShowMyClubNotice(string heading, string message) => NoticeDialog.Show(this, heading, message);
 }
 
 /// <summary>A local team sheet: it reads a club squad, but its positions and presets never write game memory.</summary>
@@ -69,6 +70,7 @@ internal sealed class MyClubCompositionView
     readonly ComboBox clubPicker = new() { MinWidth = 220, MaxDropDownHeight = 500 };
     readonly ComboBox teamPicker = new() { MinWidth = 150, MaxDropDownHeight = 400 };
     readonly ComboBox presetPicker = new() { MinWidth = 170, MaxDropDownHeight = 400 };
+    readonly Button loadPresetButton = new();
     readonly ComboBox formationPicker = new() { MinWidth = 110, MaxDropDownHeight = 300 };
     readonly TextBox presetName = new() { Watermark = "Selection name…", Width = 150 };
     readonly TextBox search = new() { Watermark = "Search players…", Width = 220 };
@@ -81,10 +83,11 @@ internal sealed class MyClubCompositionView
     readonly TextBlock formationProgress = new() { Foreground = UiKit.TextMuted, VerticalAlignment = VerticalAlignment.Center };
     readonly Button customFormationButton = new();
     readonly Button editFormationButton = new();
+    readonly Button clearSelectionButton = new();
     readonly WrapPanel toolsPanel = new() { Orientation = Orientation.Horizontal, ItemSpacing = 8, LineSpacing = 5, Margin = new Thickness(12, 8) };
     readonly StackPanel formationControlsPanel = new() { Spacing = 8, Margin = new Thickness(8, 2, 12, 8) };
-    readonly Grid squadHeader = new() { ColumnDefinitions = new ColumnDefinitions("Auto,Auto,*,Auto"), ColumnSpacing = 8, Margin = new Thickness(8, 0, 12, 8) };
-    readonly Grid pitchAndBench = new() { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8 };
+    readonly Grid squadHeader = new() { ColumnDefinitions = new ColumnDefinitions("Auto,Auto,Auto,*,Auto"), ColumnSpacing = 8, Margin = new Thickness(8, 0, 12, 8) };
+    readonly Grid pitchAndBench = new() { ColumnDefinitions = new ColumnDefinitions("Auto,Auto"), ColumnSpacing = 8 };
     readonly DockPanel substitutePanel = new() { Width = 210, Margin = new Thickness(0), LastChildFill = true };
     readonly TextBox formationName = new() { Watermark = "Formation name…", Width = 150 };
     readonly List<Control> pitchMarkers = [];
@@ -144,7 +147,7 @@ internal sealed class MyClubCompositionView
     {
         public override string ToString() => Name;
     }
-    sealed record MyClubRosterRow(PlayerRecord Player)
+    sealed record MyClubRosterRow(PlayerRecord Player, IReadOnlyList<PlayerInjury> Injuries, DateOnly? GameDate)
     {
         public string Name => Player.DisplayName;
         public int? Age => Player.Age;
@@ -153,10 +156,32 @@ internal sealed class MyClubCompositionView
         public int? Mca => McaCalculator.IsGoalkeeper(Player) ? null : ScoutingMetrics.McaRounded(Player);
         public string DisplayMca => Mca?.ToString(Inv) ?? "—";
         public int Pa => Player.PotentialAbility;
+        public bool HasInjury => Injuries.Count > 0;
+        public string InjuryBadge => HasInjury ? "BLS" : "";
+        public string InjuryDuration => Injuries.Count == 0 ? "—" : string.Join(", ", Injuries.Select(injury => FormatInjuryDuration(injury, GameDate)));
         public string Positions => string.Join(", ", Enum.GetValues<PlayerPosition>()
             .Where(p => Player.Position(p) > 10)
             .OrderByDescending(p => Player.Position(p))
             .Select(PositionLabels.Short));
+
+        static string FormatInjuryDuration(PlayerInjury injury, DateOnly? gameDate)
+        {
+            var maximumDays = Math.Max(injury.MinimumDays, injury.ExtraDays);
+            if (injury.Start is { } start && gameDate is { } today)
+                maximumDays = Math.Max(0, (int)(start.AddDays(maximumDays).DayNumber - today.DayNumber));
+            if (maximumDays > 60)
+            {
+                var months = Math.Max(1, (int)Math.Ceiling(maximumDays / 30d));
+                return $"{months} {(months == 1 ? "month" : "months")}";
+            }
+            if (maximumDays > 20)
+            {
+                var weeks = Math.Max(1, (int)Math.Ceiling(maximumDays / 7d));
+                return $"{weeks} {(weeks == 1 ? "week" : "weeks")}";
+            }
+            var days = Math.Max(0, maximumDays);
+            return $"{days} {(days == 1 ? "day" : "days")}";
+        }
     }
     sealed class PitchAssignment(PlayerRecord player, PlayerPosition position, double x, double y)
     {
@@ -185,6 +210,13 @@ internal sealed class MyClubCompositionView
             double width = Math.Min(e.NewSize.Width, e.NewSize.Height * PitchWidth / PitchHeight);
             pitchViewbox.Width = width;
             pitchViewbox.Height = width * PitchHeight / PitchWidth;
+        };
+        pitchAndBench.SizeChanged += (_, e) =>
+        {
+            double benchWidth = buildingFormation ? 0 : substitutePanel.Width + pitchAndBench.ColumnSpacing;
+            double width = Math.Min(e.NewSize.Height * PitchWidth / PitchHeight, Math.Max(0, e.NewSize.Width - benchWidth));
+            pitchHost.Width = width;
+            pitchHost.Height = width * PitchHeight / PitchWidth;
         };
         Root = BuildRoot();
         ConfigureRoster();
@@ -237,6 +269,7 @@ internal sealed class MyClubCompositionView
         };
         customFormationButton.Click += (_, _) =>
         {
+            if (activeFormationSlots.Count != MaxPitchPlayers || !activeFormationSlots.Any(s => s.Position == PlayerPosition.Goalkeeper)) return;
             if (buildingFormation && activeFormationSlots.Count == MaxPitchPlayers)
             {
                 buildingFormation = false;
@@ -251,11 +284,14 @@ internal sealed class MyClubCompositionView
         saveFormation.Click += (_, _) => SaveFormation();
         var savePreset = new Button { Content = Loc.S("Save selection") };
         var deletePreset = new Button { Content = Loc.S("Delete selection") };
+        loadPresetButton.Content = Loc.S("Load selection");
+        loadPresetButton.Click += (_, _) => LoadSelectedPreset();
         savePreset.Click += (_, _) => SavePreset();
         deletePreset.Click += (_, _) => DeletePreset();
         toolsPanel.Children.Add(clubLabel); toolsPanel.Children.Add(clubPicker);
         toolsPanel.Children.Add(teamLabel); toolsPanel.Children.Add(teamPicker);
         toolsPanel.Children.Add(presetLabel); toolsPanel.Children.Add(presetPicker);
+        toolsPanel.Children.Add(loadPresetButton);
         toolsPanel.Children.Add(presetName); toolsPanel.Children.Add(savePreset); toolsPanel.Children.Add(deletePreset);
 
         var pitchTitle = new TextBlock { Text = Loc.S("Team composition"), FontSize = 14, FontWeight = FontWeight.SemiBold, Foreground = UiKit.TextPrimary, VerticalAlignment = VerticalAlignment.Center };
@@ -297,8 +333,12 @@ internal sealed class MyClubCompositionView
         editFormationButton.Click += (_, _) => BeginCustomFormation();
         Grid.SetColumn(editFormationButton, 1);
         squadHeader.Children.Add(editFormationButton);
-        Grid.SetColumn(search, 2);
-        Grid.SetColumn(rosterCount, 3);
+        clearSelectionButton.Content = Loc.S("Clear selection");
+        clearSelectionButton.Click += (_, _) => ClearSelection();
+        Grid.SetColumn(clearSelectionButton, 2);
+        squadHeader.Children.Add(clearSelectionButton);
+        Grid.SetColumn(search, 3);
+        Grid.SetColumn(rosterCount, 4);
         squadHeader.Children.Add(search);
         squadHeader.Children.Add(rosterCount);
 
@@ -320,7 +360,7 @@ internal sealed class MyClubCompositionView
         rightPanel.Children.Add(squadHeader);
         rightPanel.Children.Add(roster);
 
-        contentGrid.ColumnDefinitions = new ColumnDefinitions("1.1*,1.3*");
+        contentGrid.ColumnDefinitions = new ColumnDefinitions("1*,1.45*");
         contentGrid.RowDefinitions = new RowDefinitions("*");
         Grid.SetColumn(leftPanel, 0); contentGrid.Children.Add(leftPanel);
         Grid.SetColumn(rightPanel, 1); contentGrid.Children.Add(rightPanel);
@@ -345,12 +385,16 @@ internal sealed class MyClubCompositionView
             CellTemplate = new FuncDataTemplate<MyClubRosterRow>((row, _) => row is null ? null : BuildPortrait(row.Player, 34)),
         });
         roster.Columns.Add(Column("Name", nameof(MyClubRosterRow.Name), new DataGridLength(1, DataGridLengthUnitType.Star), 125));
+        roster.Columns.Add(Column("Injury", nameof(MyClubRosterRow.InjuryBadge), new DataGridLength(58), 58));
         Numeric("Age", nameof(MyClubRosterRow.DisplayAge), nameof(MyClubRosterRow.Age), 48);
         Numeric("CA", nameof(MyClubRosterRow.Ca), nameof(MyClubRosterRow.Ca), 48);
         if (window.MyClubMetaEnabled)
             Numeric("MCA", nameof(MyClubRosterRow.DisplayMca), nameof(MyClubRosterRow.Mca), 52);
         Numeric("PA", nameof(MyClubRosterRow.Pa), nameof(MyClubRosterRow.Pa), 48);
         roster.Columns.Add(Column("Positions", nameof(MyClubRosterRow.Positions), new DataGridLength(1.25, DataGridLengthUnitType.Star), 125));
+        roster.Columns.Add(Column("Injury duration", nameof(MyClubRosterRow.InjuryDuration), new DataGridLength(120), 120));
+        if (roster.Columns.LastOrDefault() is { } durationColumn)
+            ToolTip.SetTip(durationColumn.Header as Control ?? new TextBlock(), Loc.S("Minimum days + extra days"));
         ToolGrid.EnableSort(roster, new Dictionary<string, Func<MyClubRosterRow, IComparable?>>
         {
             ["Name"] = row => row.Name,
@@ -359,6 +403,8 @@ internal sealed class MyClubCompositionView
             ["MCA"] = row => row.Mca,
             ["PA"] = row => row.Pa,
             ["Positions"] = row => row.Positions,
+            ["Injury"] = row => row.InjuryBadge,
+            ["Injury duration"] = row => row.InjuryDuration,
         });
 
         DataGridTextColumn Column(string title, string property, DataGridLength width, double minWidth) => new()
@@ -378,7 +424,12 @@ internal sealed class MyClubCompositionView
     {
         clubPicker.SelectionChanged += (_, _) => { if (!updatingPickers) SelectClub((clubPicker.SelectedItem as ClubChoice)?.Club); };
         teamPicker.SelectionChanged += (_, _) => { if (!updatingPickers) SelectTeam((teamPicker.SelectedItem as TeamChoice)?.Team); };
-        presetPicker.SelectionChanged += (_, _) => { if (!updatingPickers) LoadSelectedPreset(); };
+        presetPicker.SelectionChanged += (_, _) =>
+        {
+            if (updatingPickers) return;
+            loadPresetButton.IsEnabled = presetPicker.SelectedItem is PresetChoice;
+            LoadSelectedPreset();
+        };
         search.TextChanged += (_, _) => ApplyRosterFilter();
         roster.SelectionChanged += (_, _) => SelectPlayer((roster.SelectedItem as MyClubRosterRow)?.Player);
         roster.AddHandler(InputElement.PointerPressedEvent, (_, e) =>
@@ -476,6 +527,7 @@ internal sealed class MyClubCompositionView
         {
             if (draggedMarker is null) return;
             e.Pointer.Capture(null);
+            bool moved = draggedMarkerMoved;
             var assignment = assignments.Values.FirstOrDefault(a => ReferenceEquals(a.Marker, draggedMarker));
             draggedMarker = null;
             if (assignment is not null)
@@ -484,6 +536,7 @@ internal sealed class MyClubCompositionView
                 assignment.X = free.X;
                 assignment.Y = free.Y;
                 assignment.Position = free.Position;
+                if (moved) InvalidateSelectedPreset();
                 showPositionTargets = !draggedMarkerMoved;
                 RefreshPitch();
             }
@@ -678,8 +731,9 @@ internal sealed class MyClubCompositionView
             ? teamPlayers.OrderByDescending(p => McaCalculator.IsGoalkeeper(p) ? (int?)null : ScoutingMetrics.McaRounded(p))
                 .ThenByDescending(p => p.CurrentAbility)
             : teamPlayers.OrderByDescending(p => p.CurrentAbility);
+        var gameDate = window.MyClubSession.ReadGameDate();
         allRows.Clear();
-        allRows.AddRange(sorted.Select(p => new MyClubRosterRow(p)));
+        allRows.AddRange(sorted.Select(p => new MyClubRosterRow(p, window.MyClubSession.ReadInjuries(p), gameDate)));
     }
 
     internal void RefreshMetaPresentation()
@@ -717,6 +771,7 @@ internal sealed class MyClubCompositionView
             if (existingSlot >= 0) substitutes[existingSlot] = null;
             substitutes[targetSlot] = player;
         }
+        InvalidateSelectedPreset();
         assignments.Remove(player.Address);
         selectedPlayer = null;
         showPositionTargets = false;
@@ -729,6 +784,8 @@ internal sealed class MyClubCompositionView
     void RemoveFromBench(int slot)
     {
         if (slot < 0 || slot >= substitutes.Length) return;
+        if (substitutes[slot] is null) return;
+        InvalidateSelectedPreset();
         substitutes[slot] = null;
         RefreshBench();
         ApplyRosterFilter();
@@ -826,14 +883,37 @@ internal sealed class MyClubCompositionView
             window.ShowMyClubMessage(Loc.S("Choose a formation before placing players."));
             return;
         }
+        InvalidateSelectedPreset();
+        var desired = chosenPosition is { } pos
+            ? NearestPitchSlot(activeFormationSlots, pos, x ?? activeFormationSlots.First(p => p.Position == pos).X, y ?? activeFormationSlots.First(p => p.Position == pos).Y)
+            : NearestPitchSlot(x ?? .5, y ?? .5);
+        int benchSlot = Array.FindIndex(substitutes, p => p?.Address == player.Address);
+        double dropX = (x ?? desired.X) * PitchWidth;
+        double dropY = (y ?? desired.Y) * PitchHeight;
+        var displaced = benchSlot >= 0
+            ? assignments.Values
+                .OrderBy(a => Math.Pow(a.X * PitchWidth - dropX, 2) + Math.Pow(a.Y * PitchHeight - dropY, 2))
+                .FirstOrDefault(a => Math.Abs(a.X * PitchWidth - dropX) <= MarkerWidth / 2 + 8
+                    && Math.Abs(a.Y * PitchHeight - dropY) <= MarkerHeight / 2 + 8)
+            : null;
+        if (displaced is not null)
+        {
+            substitutes[benchSlot] = displaced.Player;
+            assignments.Remove(displaced.Player.Address);
+            assignments[player.Address] = new(player, desired.Position, desired.X, desired.Y);
+            RefreshBench();
+            selectedPlayer = player;
+            showPositionTargets = false;
+            ApplyRosterFilter();
+            SaveCurrentComposition();
+            RefreshPitch();
+            return;
+        }
         if (!assignments.ContainsKey(player.Address) && assignments.Count >= MaxPitchPlayers)
         {
             window.ShowMyClubMessage(Loc.F("A composition can contain at most {0} players.", MaxPitchPlayers));
             return;
         }
-        var desired = chosenPosition is { } pos
-            ? NearestPitchSlot(activeFormationSlots, pos, x ?? activeFormationSlots.First(p => p.Position == pos).X, y ?? activeFormationSlots.First(p => p.Position == pos).Y)
-            : NearestPitchSlot(x ?? .5, y ?? .5);
         var free = FindFreeCoordinates(desired.X, desired.Y, player.Address, chosenPosition);
         var assignment = assignments.GetValueOrDefault(player.Address);
         if (assignment is null) assignments[player.Address] = assignment = new(player, free.Position, free.X, free.Y);
@@ -841,7 +921,6 @@ internal sealed class MyClubCompositionView
         assignment.Position = free.Position;
         assignment.X = free.X;
         assignment.Y = free.Y;
-        int benchSlot = Array.FindIndex(substitutes, p => p?.Address == player.Address);
         if (benchSlot >= 0) substitutes[benchSlot] = null;
         RefreshBench();
         selectedPlayer = player;
@@ -902,6 +981,7 @@ internal sealed class MyClubCompositionView
             {
                 if (e.GetCurrentPoint(marker).Properties.IsRightButtonPressed)
                 {
+                    InvalidateSelectedPreset();
                     assignments.Remove(item.Player.Address);
                     ApplyRosterFilter();
                     SaveCurrentComposition();
@@ -1006,6 +1086,12 @@ internal sealed class MyClubCompositionView
     void StartFormationSpotDrag(Control target, int index, PointerPressedEventArgs e)
     {
         if (!e.GetCurrentPoint(target).Properties.IsLeftButtonPressed) return;
+        if (buildingFormation && index < activeFormationSlots.Count
+            && activeFormationSlots[index].Position == PlayerPosition.Goalkeeper)
+        {
+            window.ShowMyClubMessage(Loc.S("The goalkeeper position cannot be moved."));
+            return;
+        }
         draggedFormationSpot = target;
         formationPressPoint = e.GetPosition(pitch);
         draggedFormationSpotMoved = false;
@@ -1047,6 +1133,7 @@ internal sealed class MyClubCompositionView
             ClearFormationDragPreview();
             if (!moved) return;
             selectedFormationSlotIndex = null;
+            InvalidateSelectedPreset();
             SaveCurrentComposition();
             RefreshPitch();
             e.Handled = true;
@@ -1057,6 +1144,13 @@ internal sealed class MyClubCompositionView
     {
         if (!buildingFormation || index < 0 || index >= activeFormationSlots.Count) return;
         var spot = activeFormationSlots[index];
+        if (spot.Position == PlayerPosition.Goalkeeper)
+        {
+            window.ShowMyClubMessage(Loc.S("The goalkeeper position cannot be removed."));
+            e.Handled = true;
+            return;
+        }
+        InvalidateSelectedPreset();
         activeFormationSlots.RemoveAt(index);
         selectedFormationSlotIndex = null;
         var assigned = assignments.Values.FirstOrDefault(a => Math.Abs(a.X - spot.X) < .001 && Math.Abs(a.Y - spot.Y) < .001);
@@ -1110,6 +1204,7 @@ internal sealed class MyClubCompositionView
     {
         if (activeFormationSlots.Count >= MaxPitchPlayers
             || activeFormationSlots.Any(p => Math.Abs(p.X - slot.X) < .001 && Math.Abs(p.Y - slot.Y) < .001)) return;
+        InvalidateSelectedPreset();
         activeFormationSlots.Add(slot);
         selectedFormationSlotIndex = null;
         if (activeFormationSlots.Count == MaxPitchPlayers) buildingFormation = true;
@@ -1120,20 +1215,25 @@ internal sealed class MyClubCompositionView
 
     void UpdateFormationUi()
     {
-        formationProgress.Text = buildingFormation && activeFormationSlots.Count == MaxPitchPlayers
+        formationProgress.Text = buildingFormation && activeFormationSlots.Count == MaxPitchPlayers && !activeFormationSlots.Any(s => s.Position == PlayerPosition.Goalkeeper)
+            ? Loc.S("Add a goalkeeper position before confirming")
+            : buildingFormation && activeFormationSlots.Count == MaxPitchPlayers
             ? Loc.S("Select a position, then a free zone to move it")
             : buildingFormation
                 ? Loc.F("Choose positions: {0}/{1}", activeFormationSlots.Count, MaxPitchPlayers)
                 : Loc.F("Formation ready ({0} positions)", activeFormationSlots.Count);
         customFormationButton.Content = Loc.S(activeFormationSlots.Count == MaxPitchPlayers
             ? buildingFormation ? "Confirm" : "Edit formation"
-            : "Build formation");
+            : buildingFormation ? "Confirm" : "Edit formation");
+        bool hasGoalkeeper = activeFormationSlots.Any(s => s.Position == PlayerPosition.Goalkeeper);
+        customFormationButton.IsEnabled = !buildingFormation || activeFormationSlots.Count == MaxPitchPlayers && hasGoalkeeper;
         bool ready = activeFormationSlots.Count == MaxPitchPlayers && !buildingFormation && teamPlayers.Count > 0;
         substitutePanel.IsVisible = !buildingFormation;
         pitchAndBench.ColumnDefinitions[1].Width = buildingFormation ? new GridLength(0) : GridLength.Auto;
         formationControlsPanel.IsVisible = buildingFormation;
         squadHeader.IsVisible = !buildingFormation;
         editFormationButton.IsVisible = ready;
+        clearSelectionButton.IsVisible = ready;
         roster.IsEnabled = ready;
         roster.Opacity = ready ? 1 : .42;
         roster.IsVisible = ready;
@@ -1157,6 +1257,11 @@ internal sealed class MyClubCompositionView
         if (activeFormationSlots.Count != MaxPitchPlayers)
         {
             window.ShowMyClubMessage(Loc.S("Complete all 11 positions before saving the formation."));
+            return;
+        }
+        if (!activeFormationSlots.Any(s => s.Position == PlayerPosition.Goalkeeper))
+        {
+            window.ShowMyClubMessage(Loc.S("A formation must include a goalkeeper position."));
             return;
         }
         string name = formationName.Text?.Trim() ?? "";
@@ -1196,6 +1301,7 @@ internal sealed class MyClubCompositionView
     void ApplySelectedFormation()
     {
         if (formationPicker.SelectedItem is not FormationChoice choice) return;
+        InvalidateSelectedPreset();
         SaveCurrentComposition();
         var players = assignments.Values.Select(a => a.Player).ToArray();
         activeFormationSlots.Clear();
@@ -1218,9 +1324,9 @@ internal sealed class MyClubCompositionView
 
     void BeginCustomFormation()
     {
+        InvalidateSelectedPreset();
         SaveCurrentComposition();
         selectedPlayer = null;
-        selectedPresetName = null;
         buildingFormation = true;
         showPositionTargets = false;
         formationPicker.SelectedItem = null;
@@ -1231,6 +1337,7 @@ internal sealed class MyClubCompositionView
 
     void DeleteFormation()
     {
+        InvalidateSelectedPreset();
         activeFormationSlots.Clear();
         assignments.Clear();
         selectedFormationSlotIndex = null;
@@ -1246,6 +1353,21 @@ internal sealed class MyClubCompositionView
         UpdateFormationUi();
         SaveCurrentComposition();
         RefreshPitch();
+    }
+
+    void ClearSelection()
+    {
+        InvalidateSelectedPreset();
+        assignments.Clear();
+        Array.Clear(substitutes);
+        selectedPlayer = null;
+        showPositionTargets = false;
+        selectedFormationSlotIndex = null;
+        ApplyRosterFilter();
+        RefreshBench();
+        RefreshPitch();
+        SaveCurrentComposition();
+        RefreshPresets();
     }
 
     void ClearDragPreview()
@@ -1342,6 +1464,11 @@ internal sealed class MyClubCompositionView
     void SelectFormationSlot(int index)
     {
         if (index < 0 || index >= activeFormationSlots.Count) return;
+        if (buildingFormation && activeFormationSlots[index].Position == PlayerPosition.Goalkeeper)
+        {
+            window.ShowMyClubMessage(Loc.S("The goalkeeper position cannot be moved."));
+            return;
+        }
         selectedFormationSlotIndex = selectedFormationSlotIndex == index ? null : index;
         RefreshPitch();
     }
@@ -1349,12 +1476,18 @@ internal sealed class MyClubCompositionView
     void MoveFormationSlotTo(int index, MyClubPitchSlot destination)
     {
         if (index < 0 || index >= activeFormationSlots.Count) return;
+        if (buildingFormation && activeFormationSlots[index].Position == PlayerPosition.Goalkeeper)
+        {
+            window.ShowMyClubMessage(Loc.S("The goalkeeper position cannot be moved."));
+            return;
+        }
         if (activeFormationSlots.Where((_, i) => i != index).Any(slot =>
             Math.Abs(slot.X - destination.X) < .001 && Math.Abs(slot.Y - destination.Y) < .001))
         {
             window.ShowMyClubMessage(Loc.S("That position is already in the formation."));
             return;
         }
+        InvalidateSelectedPreset();
         ReplaceFormationSlot(index, destination);
         selectedFormationSlotIndex = null;
         SaveCurrentComposition();
@@ -1404,6 +1537,7 @@ internal sealed class MyClubCompositionView
             updatingPickers = true;
             presetPicker.ItemsSource = null;
             presetPicker.SelectedItem = null;
+            loadPresetButton.IsEnabled = false;
             updatingPickers = false;
             return;
         }
@@ -1414,6 +1548,17 @@ internal sealed class MyClubCompositionView
         var current = options.FirstOrDefault(p => p.Name == selectedPresetName);
         presetPicker.SelectedItem = current;
         if (current is null) selectedPresetName = null;
+        loadPresetButton.IsEnabled = current is not null;
+        updatingPickers = false;
+    }
+
+    void InvalidateSelectedPreset()
+    {
+        selectedPresetName = null;
+        loadPresetButton.IsEnabled = false;
+        if (presetPicker.SelectedItem is null) return;
+        updatingPickers = true;
+        presetPicker.SelectedItem = null;
         updatingPickers = false;
     }
 
@@ -1494,33 +1639,30 @@ internal sealed class MyClubCompositionView
         var key = ClubTeamKey(selectedClub, TeamIndex(selectedClub, selectedTeam));
         var preset = MyClubPresetStore.Read().FirstOrDefault(p => p.ClubTeamKey == key && p.Name == choice.Name);
         if (preset is null) return;
+        var targetFormation = preset.Formation is { Count: MaxPitchPlayers } savedFormation
+            ? savedFormation.Select(s => new MyClubPitchSlot(s.Position, s.X, s.Y)).ToArray()
+            : preset.Players.Count >= MaxPitchPlayers
+                ? preset.Players.Take(MaxPitchPlayers).Select(p => new MyClubPitchSlot(p.Position, p.X, p.Y)).ToArray()
+                : [];
+        if (targetFormation.Length != MaxPitchPlayers)
+        {
+            _ = window.ShowMyClubNotice("Selection unavailable", "This older selection has no full formation.");
+            return;
+        }
+        if (!targetFormation.Any(s => s.Position == PlayerPosition.Goalkeeper))
+        {
+            _ = window.ShowMyClubNotice("Selection unavailable", "This selection has no goalkeeper position.");
+            return;
+        }
         assignments.Clear();
         Array.Clear(substitutes);
-        if (preset.Formation is { Count: MaxPitchPlayers })
-        {
-            activeFormationSlots.Clear();
-            activeFormationSlots.AddRange(preset.Formation.Select(s => new MyClubPitchSlot(s.Position, s.X, s.Y)));
-            buildingFormation = false;
-        }
+        activeFormationSlots.Clear();
+        activeFormationSlots.AddRange(targetFormation);
+        buildingFormation = false;
         var byId = teamPlayers.Where(p => p.Id is not null).ToDictionary(p => p.Id!.Value);
         if (preset.Substitutes is { } savedSubs)
             for (int i = 0; i < Math.Min(savedSubs.Count, MaxSubstitutes); i++)
                 if (savedSubs[i] is { } id && byId.TryGetValue(id, out var substitute)) substitutes[i] = substitute;
-        if (buildingFormation && activeFormationSlots.Count != MaxPitchPlayers && preset.Players.Count >= MaxPitchPlayers)
-        {
-            activeFormationSlots.Clear();
-            activeFormationSlots.AddRange(preset.Players.Take(MaxPitchPlayers).Select(p => new MyClubPitchSlot(p.Position, p.X, p.Y)));
-            buildingFormation = false;
-        }
-        if (buildingFormation)
-        {
-            RefreshBench();
-            ApplyRosterFilter();
-            UpdateFormationUi();
-            RefreshPitch();
-            window.ShowMyClubMessage(Loc.S("This older preset has no full formation. Choose or build a formation first."));
-            return;
-        }
         foreach (var slot in preset.Players)
             if (byId.TryGetValue(slot.PlayerId, out var player))
             {
@@ -1529,6 +1671,10 @@ internal sealed class MyClubCompositionView
                 assignments[player.Address] = new(player, free.Position, free.X, free.Y);
             }
         selectedPresetName = preset.Name;
+        var matchingFormation = BasicFormations.Concat(MyClubFormationStore.Read().Select(f =>
+            new FormationChoice(f.Name, f.Slots.Select(s => new MyClubPitchSlot(s.Position, s.X, s.Y)).ToArray(), IsSaved: true)))
+            .FirstOrDefault(f => SameFormation(f.Slots, targetFormation));
+        RefreshFormationPicker(matchingFormation?.Name);
         SaveCurrentComposition();
         selectedPlayer = null;
         showPositionTargets = false;
@@ -1536,6 +1682,16 @@ internal sealed class MyClubCompositionView
         ApplyRosterFilter();
         UpdateFormationUi();
         RefreshPitch();
+    }
+
+    static bool SameFormation(IReadOnlyList<MyClubPitchSlot> left, IReadOnlyList<MyClubPitchSlot> right)
+    {
+        if (left.Count != right.Count) return false;
+        var a = left.OrderBy(s => s.Position).ThenBy(s => s.X).ThenBy(s => s.Y).ToArray();
+        var b = right.OrderBy(s => s.Position).ThenBy(s => s.X).ThenBy(s => s.Y).ToArray();
+        return a.Zip(b).All(pair => pair.First.Position == pair.Second.Position
+            && Math.Abs(pair.First.X - pair.Second.X) < .001
+            && Math.Abs(pair.First.Y - pair.Second.Y) < .001);
     }
 
     static string ClubTeamKey(ClubEntry club, int teamIndex) => $"{club.Id?.ToString(Inv) ?? MainWindow.Fold(club.DisplayName)}:{teamIndex}";
