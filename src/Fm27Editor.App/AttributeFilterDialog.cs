@@ -81,6 +81,7 @@ public sealed class AttributeFilterDialog : Window
 
     readonly Dictionary<PlayerAttribute, (int Min, int Max)> staged = [];
     readonly HashSet<PlayerPosition> stagedPositions = [];
+    readonly ComboBox positionMatchMode = new() { MinWidth = 160 };
     readonly Dictionary<PlayerPosition, int> positionRatings = [];
     readonly Dictionary<PlayerPosition, (int Min, int Max)> positionRanges = [];
     readonly Dictionary<PlayerPosition, Action> positionUpdaters = [];
@@ -224,6 +225,7 @@ public sealed class AttributeFilterDialog : Window
     }
     public ulong ResultPreferredMoves => preferredMoveChecks.Select((box, bit) => box.IsChecked == true ? 1UL << bit : 0UL).Aggregate(0UL, (a, b) => a | b);
     public int ResultPositionMinRating => Math.Clamp((int)(posMinRatingInput.Value ?? 15), 1, 20);
+    public bool ResultMatchAnyPosition => positionMatchMode.SelectedIndex == 0;
     public int? ResultMinAge => ParseOptInt(minAgeBox.Text);
     public int? ResultMaxAge => ParseOptInt(maxAgeBox.Text);
     public int? ResultMinCa => ParseOptInt(minCaBox.Text);
@@ -523,6 +525,8 @@ public sealed class AttributeFilterDialog : Window
         roleFilterCombo.SelectionChanged += (_, _) => { if (!updatingControls) UpdateSummary(); };
         minRoleScoreBox.TextChanged += (_, _) => { if (!updatingControls) UpdateSummary(); };
         posMinRatingInput.Value = Math.Clamp(initialFilter.PositionMinRating, 1, 20);
+        positionMatchMode.ItemsSource = new[] { Loc.S("Any position (OR)"), Loc.S("All positions (AND)") };
+        positionMatchMode.SelectedIndex = initialFilter.Positions.Count == 0 || initialFilter.MatchAnyPosition ? 0 : 1;
 
         var root = new DockPanel();
 
@@ -764,6 +768,7 @@ public sealed class AttributeFilterDialog : Window
                 minPaBox.Text = chosen.MinPa?.ToString() ?? "";
                 maxPaBox.Text = chosen.MaxPa?.ToString() ?? "";
                 posMinRatingInput.Value = Math.Clamp(chosen.PositionMinRating, 1, 20);
+                positionMatchMode.SelectedIndex = chosen.MatchAnyPosition ? 0 : 1;
                 contractTypeCombo.SelectedIndex = Math.Max(0, Array.FindIndex(ContractTypeOptions, o => o.Value == chosen.ContractType));
                 playingTimeCombo.SelectedIndex = Math.Max(0, Array.IndexOf(PlayingTimeValues, chosen.AgreedPlayingTime));
                 contractStatusCombo.SelectedIndex = Math.Max(0, Array.FindIndex(ContractStatusOptions, o => o.Value == chosen.ContractStatus));
@@ -851,6 +856,7 @@ public sealed class AttributeFilterDialog : Window
                 ResultPositions,
                 ResultPositionMinRating)
             {
+                MatchAnyPosition = ResultMatchAnyPosition,
                 PositionThresholds = ResultPositionThresholds,
                 PositionRanges = ResultPositionRanges,
                 NumericRanges = ResultNumericRanges,
@@ -1574,7 +1580,11 @@ public sealed class AttributeFilterDialog : Window
         Grid.SetColumn(rightGrid, 1);
         outer.Children.Add(leftStack);
         outer.Children.Add(rightGrid);
-        return outer;
+        return new StackPanel
+        {
+            Spacing = 8,
+            Children = { positionMatchMode, outer },
+        };
     }
 
     Control BuildAdditionalRanges()
@@ -1794,6 +1804,7 @@ public sealed class AttributeFilterDialog : Window
             roleFilterCombo.SelectedIndex = 0;
             minRoleScoreBox.Text = "";
             posMinRatingInput.Value = 15;
+            positionMatchMode.SelectedIndex = 0;
             updatingControls = false;
 
             stagedPositions.Clear();

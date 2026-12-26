@@ -24,6 +24,7 @@ public sealed partial class MainWindow
     internal GraphicsCatalog MyClubGraphics => graphics;
     internal bool MyClubMetaEnabled => metaToggle.IsChecked == true;
     internal void ShowMyClubMessage(string message) => status.Text = message;
+    internal void OpenMyClubPlayer(PlayerRecord player) => ShowDetailTab(player);
     internal Task ShowMyClubNotice(string heading, string message) => NoticeDialog.Show(this, heading, message);
 }
 
@@ -422,6 +423,11 @@ internal sealed class MyClubCompositionView
         {
             var visual = roster.InputHitTest(e.GetPosition(roster)) as Visual;
             var row = visual as DataGridRow ?? visual?.FindAncestorOfType<DataGridRow>();
+            if (e.GetCurrentPoint(roster).Properties.IsRightButtonPressed)
+            {
+                roster.ContextMenu = row?.DataContext is MyClubRosterRow contextRow ? PlayerMenu(contextRow.Player) : null;
+                return;
+            }
             if (e.GetCurrentPoint(roster).Properties.IsLeftButtonPressed
                 && row?.DataContext is MyClubRosterRow item)
             {
@@ -816,13 +822,12 @@ internal sealed class MyClubCompositionView
                 Background = player is not null && selectedPlayer?.Address == player.Address ? UiKit.Brush("#7038DE") : Brushes.Transparent,
                 BorderBrush = UiKit.BorderSubtle, BorderThickness = new Thickness(0, 0, 0, 1), Child = row, Padding = new Thickness(2),
             };
+            if (player is not null) slotBorder.ContextMenu = PlayerMenu(player);
             DragDrop.SetAllowDrop(slotBorder, true);
             slotBorder.AddHandler(InputElement.PointerPressedEvent, (_, e) =>
             {
                 if (e.GetCurrentPoint(slotBorder).Properties.IsRightButtonPressed)
                 {
-                    RemoveFromBench(slot);
-                    e.Handled = true;
                     return;
                 }
                 if (player is null || !e.GetCurrentPoint(slotBorder).Properties.IsLeftButtonPressed) return;
@@ -950,19 +955,12 @@ internal sealed class MyClubCompositionView
                 BorderBrush = UiKit.Brush(selectedPlayer?.Position(item.Position) > 10 ? "#4ADE80" : "#334155"),
                 BorderThickness = new Thickness(selectedPlayer?.Position(item.Position) > 10 ? 2 : 1), Child = text,
             };
+            marker.ContextMenu = PlayerMenu(item.Player);
             item.Marker = marker;
             marker.PointerPressed += (_, e) =>
             {
                 if (e.GetCurrentPoint(marker).Properties.IsRightButtonPressed)
                 {
-                    InvalidateSelectedPreset();
-                    assignments.Remove(item.Player.Address);
-                    ApplyRosterFilter();
-                    SaveCurrentComposition();
-                    if (selectedPlayer?.Address == item.Player.Address) selectedPlayer = null;
-                    showPositionTargets = false;
-                    RefreshPitch();
-                    e.Handled = true;
                     return;
                 }
                 if (!e.GetCurrentPoint(marker).Properties.IsLeftButtonPressed) return;
@@ -1353,6 +1351,13 @@ internal sealed class MyClubCompositionView
         ShowDragPreview(player, e.GetPosition(dragSurface));
         e.Pointer.Capture(Root);
         e.Handled = true;
+    }
+
+    ContextMenu PlayerMenu(PlayerRecord player)
+    {
+        var open = new MenuItem { Header = Loc.S("Open Player") };
+        open.Click += (_, _) => window.OpenMyClubPlayer(player);
+        return new ContextMenu { Items = { open } };
     }
 
     void FinishPlayerDrag(PlayerRecord player, PointerEventArgs e)

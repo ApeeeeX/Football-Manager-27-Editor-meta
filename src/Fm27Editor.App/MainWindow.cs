@@ -105,6 +105,7 @@ public sealed partial class MainWindow : Window
     readonly Dictionary<string, NumericRange> activeNumericRanges = [];
     ulong activePreferredMoves;
     int activePosMinRating = 15;
+    bool activeMatchAnyPosition;
     int? activeMinAge, activeMaxAge, activeMinCa, activeMaxCa, activeMinPa, activeMaxPa;
     string? activeDivision, activeClub, activeNationality;
     string? activeRoleCode;
@@ -444,6 +445,7 @@ public sealed partial class MainWindow : Window
                             (LegacyScoutingAvailability.Enabled || !LegacyScoutingAvailability.IsLegacyFilter(key))) activeNumericRanges[key] = range;
                 activePreferredMoves = preset.RequiredPreferredMoves;
                 activePosMinRating = Math.Clamp(preset.PositionMinRating, 1, 20);
+                activeMatchAnyPosition = preset.MatchAnyPosition;
                 activeAttrThresholds.Clear();
                 activeAttrThresholds.AddRange(preset.AttributeThresholds);
                 SelectSortByFirstAttributeIfNeeded();
@@ -496,6 +498,7 @@ public sealed partial class MainWindow : Window
         activeNumericRanges.Clear();
         activePreferredMoves = 0;
         activePosMinRating = 15;
+        activeMatchAnyPosition = false;
         activeAttrThresholds.Clear();
         activeRelationships.Clear();
         activeTeamClubAddress = null;
@@ -596,6 +599,7 @@ public sealed partial class MainWindow : Window
             foreach (var (key, range) in dialog.ResultNumericRanges) activeNumericRanges[key] = range;
             activePreferredMoves = dialog.ResultPreferredMoves;
             activePosMinRating = dialog.ResultPositionMinRating;
+            activeMatchAnyPosition = dialog.ResultMatchAnyPosition;
             activeAttrThresholds.Clear();
             activeAttrThresholds.AddRange(dialog.ResultThresholds);
             activeRelationships.Clear();
@@ -1187,6 +1191,7 @@ public sealed partial class MainWindow : Window
                 .ToDictionary(entry => entry.Key, entry => entry.Value),
             RequiredPreferredMoves = activePreferredMoves,
             PositionMinRating = activePosMinRating,
+            MatchAnyPosition = activeMatchAnyPosition,
             AttributeThresholds = activeAttrThresholds.ToArray(),
             RoleCode = activeRoleCode,
             MinRoleScore = activeMinRoleScore,

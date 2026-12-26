@@ -324,6 +324,20 @@ public sealed class EditorTests
         Assert.True(module.MatchesFilter(mainoo, independent));
         mainoo.Positions[(int)PlayerPosition.AttackingMidCentral] = 15;
         Assert.False(module.MatchesFilter(mainoo, independent));
+        var eitherPosition = new PlayerFilter
+        {
+            MatchAnyPosition = true,
+            PositionRanges = new Dictionary<PlayerPosition, NumericRange>
+            {
+                [PlayerPosition.MidfielderCentral] = new(14, 14),
+                [PlayerPosition.AttackingMidCentral] = new(16, 20),
+            },
+        };
+        Assert.True(module.MatchesFilter(mainoo, eitherPosition));
+        Assert.False(module.MatchesFilter(mainoo, eitherPosition with { MatchAnyPosition = false }));
+        mainoo.Positions[(int)PlayerPosition.MidfielderCentral] = 13;
+        Assert.False(module.MatchesFilter(mainoo, eitherPosition));
+        mainoo.Positions[(int)PlayerPosition.MidfielderCentral] = 14;
         Assert.True(module.MatchesFilter(mainoo, new PlayerFilter { NumericRanges = new Dictionary<string, NumericRange>
         {
             ["Height"] = new(180, 185), ["Wages"] = new(100000, 100000)

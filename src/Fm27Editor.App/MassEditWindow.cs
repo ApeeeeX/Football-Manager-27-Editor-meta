@@ -726,6 +726,7 @@ internal sealed partial class MassEditWindow : Window
                     MinPa = dialog.ResultMinPa,
                     MaxPa = dialog.ResultMaxPa,
                     Positions = dialog.ResultPositions.ToArray(),
+                    MatchAnyPosition = dialog.ResultMatchAnyPosition,
                     PositionThresholds = new Dictionary<PlayerPosition, int>(dialog.ResultPositionThresholds),
                     PositionRanges = new Dictionary<PlayerPosition, NumericRange>(dialog.ResultPositionRanges),
                     NumericRanges = new Dictionary<string, NumericRange>(dialog.ResultNumericRanges),
