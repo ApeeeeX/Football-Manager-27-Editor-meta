@@ -6,7 +6,7 @@ namespace Fm27Editor.App;
 public static class SquadAdapter
 {
     public static IReadOnlyList<PlayerRecord> ReadSquad(GameSession session, ulong teamAddress, IReadOnlyList<PlayerRecord>? allPlayers = null) =>
-        session.ReadSquad(teamAddress);
+        session.ReadSquad(teamAddress, allPlayers);
 
     public static IReadOnlyDictionary<PlayerField, long> ReadAllPlayerFields(GameSession session, PlayerRecord player) =>
         session.PlayerFields.ReadAll(player);

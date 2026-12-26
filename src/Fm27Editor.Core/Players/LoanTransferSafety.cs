@@ -12,7 +12,7 @@ internal static class LoanTransferSafety
         Squad ParentSquad, Squad BorrowingSquad, IReadOnlyList<PlannedWrite> Guards);
 
     internal static Snapshot Capture(IProcessMemory memory, OffsetProfile profile, ulong moduleBase, PlayerRecord player,
-        ulong contractAddress, ulong parentTeam, ulong buyingTeam)
+        ulong contractAddress, ulong parentTeam, ulong buyingTeam, bool allowReserveSquad = false)
     {
         var c = profile.Contract ?? throw new InvalidOperationException("Profile has no contract offsets");
         var t = profile.Team ?? throw new InvalidOperationException("Profile has no team offsets");
@@ -57,7 +57,7 @@ internal static class LoanTransferSafety
         var employer = Guard(contractAddress + (ulong)c.Team, 8, "contract team");
         var senior = Guard(contractAddress + (ulong)seniorOffset, 8, "contract senior team");
         ulong borrowingTeam = BitConverter.ToUInt64(playingTeam);
-        if (borrowingTeam == parentTeam || borrowingTeam != loan.BorrowingTeamAddress ||
+        if (borrowingTeam == parentTeam || (!allowReserveSquad && borrowingTeam != loan.BorrowingTeamAddress) ||
             BitConverter.ToUInt64(employer) != parentTeam || BitConverter.ToUInt64(senior) != parentTeam)
             throw new StaleObjectException("The player's teams changed while planning");
         var borrowerClub = Guard(borrowingTeam + (ulong)c.TeamClub, 8, "borrowing club");
@@ -66,24 +66,68 @@ internal static class LoanTransferSafety
             throw new StaleObjectException("The borrowing or buying club could not be verified");
         if (borrowerClub.AsSpan().SequenceEqual(buyerClub))
             throw new InvalidOperationException("A transfer to the borrowing club has not been verified");
-        var parent = GuardSquad(memory, profile, moduleBase, guards, parentTeam, "parent");
+        var parent = GuardSquad(memory, profile, moduleBase, guards, parentTeam, "parent", allowEmpty: allowReserveSquad);
         var borrowing = GuardSquad(memory, profile, moduleBase, guards, borrowingTeam, "borrowing");
+        // Immediate moves can remove a verified reserve entry. Recalls still require senior squads.
+        if (allowReserveSquad && (Count(parent.Items, player.Address) == 0 || borrowingTeam != loan.BorrowingTeamAddress))
+        {
+            ulong parentClub = BitConverter.ToUInt64(Guard(parentTeam + (ulong)c.TeamClub, 8, "parent club"));
+            ulong borrower = BitConverter.ToUInt64(borrowerClub);
+            if (parentClub == 0 || parentClub == borrower || parentClub == BitConverter.ToUInt64(buyerClub))
+                throw new StaleObjectException("Invalid parent club");
+            if (Count(parent.Items, player.Address) == 0)
+                (parentTeam, parent) = ResolveReserve(parentClub, parentTeam);
+            if (borrowingTeam != loan.BorrowingTeamAddress)
+            {
+                var resolved = ResolveReserve(borrower, loan.BorrowingTeamAddress);
+                if (resolved.Team != borrowingTeam)
+                    throw new StaleObjectException("The player's teams changed while planning");
+            }
+        }
+
+        (ulong Team, Squad Squad) ResolveReserve(ulong club, ulong seniorTeam)
+        {
+            if (profile.Club is not { Lists: { } lists } layout ||
+                BitConverter.ToUInt64(Guard(club, 8, "club identity")) != moduleBase + layout.ClubVtableRva)
+                throw new StaleObjectException("Invalid reserve club");
+            var roster = FutureTransferVectorSnapshot.Capture(memory, club + (ulong)lists.Teams, 8, 128);
+            guards.AddRange(roster.Guards);
+            var items = roster.Items;
+            if (items.Length < 16 || BitConverter.ToUInt64(items) != seniorTeam)
+                throw new StaleObjectException("The player's teams changed while planning");
+            var seen = new HashSet<ulong>();
+            (ulong Team, Squad Squad)? result = null;
+            for (int i = 0; i < items.Length; i += 8)
+            {
+                ulong team = BitConverter.ToUInt64(items, i);
+                if (team == 0 || !seen.Add(team) ||
+                    BitConverter.ToUInt64(Guard(team + (ulong)c.TeamClub, 8, "reserve club")) != club)
+                    throw new StaleObjectException("Invalid reserve team membership");
+                var squad = GuardSquad(memory, profile, moduleBase, guards, team, "reserve", allowEmpty: true);
+                int matches = Count(squad.Items, player.Address);
+                if (matches == 0) continue;
+                if (i == 0 || matches != 1 || result != null)
+                    throw new StaleObjectException("Ambiguous loan squad membership");
+                result = (team, squad);
+            }
+            return result ?? throw new StaleObjectException("The player is not uniquely present in both loan squads");
+        }
         if (Count(parent.Items, player.Address) != 1 || Count(borrowing.Items, player.Address) != 1)
             throw new StaleObjectException("The player is not uniquely present in both loan squads");
         return new(holderSlot, holderBytes, parentTeam, borrowingTeam, parent, borrowing, guards);
     }
 
     internal static Squad GuardSquad(IProcessMemory memory, OffsetProfile profile, ulong moduleBase,
-        List<PlannedWrite> guards, ulong team, string name)
+        List<PlannedWrite> guards, ulong team, string name, bool allowEmpty = false)
     {
         var t = profile.Team ?? throw new InvalidOperationException("Profile has no team offsets");
         var vtable = memory.Read(team, 8);
         if (BitConverter.ToUInt64(vtable) != moduleBase + t.VtableRva) throw new StaleObjectException($"The {name} team changed");
         var header = memory.Read(team + (ulong)t.Squad, 24);
         ulong begin = BitConverter.ToUInt64(header, 0), end = BitConverter.ToUInt64(header, 8), cap = BitConverter.ToUInt64(header, 16);
-        if (begin == 0 || end < begin || cap < end || (end - begin) % 8 != 0 || (cap - begin) % 8 != 0 || (cap - begin) / 8 > 200)
+        if ((begin == 0 && (!allowEmpty || end != 0 || cap != 0)) || end < begin || cap < end || (end - begin) % 8 != 0 || (cap - begin) % 8 != 0 || (cap - begin) / 8 > 200)
             throw new StaleObjectException($"The {name} squad is invalid");
-        var items = memory.Read(begin, checked((int)(end - begin)));
+        byte[] items = end == begin ? [] : memory.Read(begin, checked((int)(end - begin)));
         guards.Add(new(team, vtable, [], $"{name} team"));
         guards.Add(new(team + (ulong)t.Squad, header, [], $"{name} squad header"));
         if (items.Length != 0) guards.Add(new(begin, items, [], $"{name} squad"));

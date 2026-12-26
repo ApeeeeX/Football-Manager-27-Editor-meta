@@ -16,7 +16,6 @@ internal interface IClubPanels
     /// <summary>The list of sections (Information, Squads, Finances...) shown down the left of a club.</summary>
     ListBox SectionRail { get; }
     IReadOnlyList<ClubEntry>? CachedClubs { get; }
-    IReadOnlyList<PlayerRecord> ShownPlayers { get; }
     /// <summary>The clubs were read: the window keeps them for the other screens and shows the game date.</summary>
     void ClubsLoaded(IReadOnlyList<ClubEntry> clubs, IReadOnlyList<PlayerRecord>? freshPlayers, DateOnly? gameDate);
     /// <summary>The game connection changed: drop what belongs to the old connection.</summary>
@@ -37,7 +36,6 @@ internal interface IClubPanels
 internal class ClubScreen(IScreenHost host, IClubPanels panels)
     : EntityScreen<ClubEntry, MainWindow.ClubPickerItem, ClubDraft>(host, "club", "Clubs", "clubs", "Club or ID")
 {
-    IReadOnlyList<PlayerRecord> playersAtLoad = [];
     // Metadata travels with the row result: an old worker cannot overwrite the next connection's publication.
     internal sealed class LoadedRows(IReadOnlyList<ClubEntry> clubs, IReadOnlyList<PlayerRecord>? fresh, DateOnly? date)
         : List<MainWindow.ClubPickerItem>(clubs.Count)
@@ -112,11 +110,6 @@ internal class ClubScreen(IScreenHost host, IClubPanels panels)
         RailHost.Content = panels.SectionRail;
     }
 
-    protected override void BeforeLoad()
-    {
-        playersAtLoad = panels.ShownPlayers;
-    }
-
     protected override IReadOnlyList<MainWindow.ClubPickerItem> LoadRows(GameSession session, LoadedGameData? data)
     {
         var date = session.ReadGameDate();
@@ -125,15 +118,10 @@ internal class ClubScreen(IScreenHost host, IClubPanels panels)
         if (data is not null) clubs = data.Clubs;
         else
         {
-            IReadOnlyList<PlayerRecord> source = playersAtLoad;
-            if (source.Count == 0)
-            {
-                var all = session.Players.LoadAll();
-                foreach (var p in all) p.GameDate = date;
-                fresh = all;
-                source = all;
-            }
-            clubs = session.LoadClubs(source.ToArray());
+            // Refreshes can start with a filtered player table or stale membership after a move.
+            fresh = session.Players.LoadAll();
+            foreach (var player in fresh) player.GameDate = date;
+            clubs = session.LoadClubs(fresh.ToArray());
         }
         var filtered = ClubCatalog.Filter(clubs, null).ToList();
         using var reads = new BulkReadScope(session.Memory);
@@ -146,7 +134,7 @@ internal class ClubScreen(IScreenHost host, IClubPanels panels)
             {
                 clubAddrs[i] = filtered[i].Address;
                 if (filtered[i].Finance != 0) financeAddrs.Add(filtered[i].Finance);
-                if (filtered[i].Teams.Count > 0) teamAddrs.Add(filtered[i].Teams[0].Address);
+                if (filtered[i].Teams.Count > 0) teamAddrs.Add((filtered[i].FirstTeam ?? filtered[i].Teams[0]).Address);
             }
             reads.Prefetch(clubAddrs, 0xD0);
             if (financeAddrs.Count > 0) reads.Prefetch(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(financeAddrs), 0x100);
@@ -160,7 +148,7 @@ internal class ClubScreen(IScreenHost host, IClubPanels panels)
             try
             {
                 item.Balance = access.Read(club.Address, ClubField.Balance);
-                item.Reputation = club.Teams.Count > 0 ? access.Read(club.Teams[0].Address, ClubField.TeamReputation) : null;
+                item.Reputation = club.Teams.Count > 0 ? access.Read((club.FirstTeam ?? club.Teams[0]).Address, ClubField.TeamReputation) : null;
             }
             catch (Exception) { }
             items.Add(item);
@@ -185,7 +173,6 @@ internal class ClubScreen(IScreenHost host, IClubPanels panels)
     protected override void OnReconnected()
     {
         Clubs = [];
-        playersAtLoad = [];
         genderFilter.SelectedIndex = 0;
         panels.Reconnected();
     }
@@ -225,7 +212,7 @@ internal class ClubScreen(IScreenHost host, IClubPanels panels)
         {
             var access = Host.Backend.Session.ClubFields;
             item.Balance = access.Read(fresh.Address, ClubField.Balance);
-            item.Reputation = fresh.Teams.Count > 0 ? access.Read(fresh.Teams[0].Address, ClubField.TeamReputation) : null;
+            item.Reputation = fresh.Teams.Count > 0 ? access.Read((fresh.FirstTeam ?? fresh.Teams[0]).Address, ClubField.TeamReputation) : null;
         }
         catch (Exception) { }
         return item;
@@ -234,7 +221,13 @@ internal class ClubScreen(IScreenHost host, IClubPanels panels)
     protected override Func<ulong, int, ChangeLabel?>? LabelsOf(ClubEntry club)
     {
         var session = Host.Backend.Session;
-        return EntityChangeLabels.ForClub(session.Memory, session.Profile, session.ModuleBase, club.Address, panels.TeamOf(club));
+        var labels = EntityChangeLabels.ForClub(session.Memory, session.Profile, session.ModuleBase, club.Address, panels.TeamOf(club));
+        if (Drafts.GetValueOrDefault(club.Address)?.PlanExpiry is not { } pending) return labels;
+        var projects = new ClubProjects(session.Memory, session.Profile, session.ModuleBase);
+        return (address, length) => address == pending.Plan.DateAddress && length == 4
+            ? new ChangeLabel("Stadium plan expiry", Kind: ChangeValueKind.Date,
+                ValidateUndo: source => projects.ValidateExpiryUndo(source, club, pending.Plan, pending.Today))
+            : labels?.Invoke(address, length);
     }
 
     protected override void BuildEditor(ClubEntry club, ClubDraft draft, Action changed)

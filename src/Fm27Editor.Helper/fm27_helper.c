@@ -47,6 +47,7 @@
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
 #include <mach/vm_statistics.h>
+#include <malloc/malloc.h>
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
@@ -76,7 +77,7 @@
 
 /* The editor reinstalls the helper, which asks for an administrator password, only when this number changes.
  * Raise it whenever the helper's behaviour or protocol changes. */
-__attribute__((used)) static const char fm27_helper_version[] = "FM27_HELPER_VERSION=2;";
+__attribute__((used)) static const char fm27_helper_version[] = "FM27_HELPER_VERSION=3;";
 
 /* Windows PAGE_* values the editor's code-patch presets use. */
 #define PAGE_READONLY 0x02
@@ -1655,10 +1656,16 @@ static void op_heap_check(int fd, reader *r)
     }
     if (!slot->paused)
     {
+#ifdef FM27_PLUGIN
+        /* The allocation belongs to this process. A remote call would execute an
+         * unsigned code page in the hardened game and macOS would terminate it. */
+        malloc_sz = malloc_size((const void *)(uintptr_t)addr);
+#else
         void *ms_fn = dlsym(RTLD_DEFAULT, "malloc_size");
         char error[256];
         if (ms_fn != NULL)
             (void)remote_call2(slot, ms_fn, "malloc_size", addr, 0, &malloc_sz, error, sizeof error);
+#endif
     }
     buffer out = {0};
     buf_u32(&out, 0);

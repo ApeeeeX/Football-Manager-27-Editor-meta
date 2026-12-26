@@ -153,6 +153,9 @@ public class ClubProjectsTests
     }
 
     [Theory]
+    [InlineData("27.2.1+2536568-steam.json", 0x58DA418u, 0x4F52E00u, 0x4CF61E8u)]
+    [InlineData("27.2.1+2536568-gamepass.json", 0x545FA48u, 0x4B5F3E8u, 0x4935968u)]
+    [InlineData("27.1.1+2511875-steam.json", 0x587C600u, 0x4EF65F0u, 0x4C9BE28u)]
     [InlineData("27.1.0+2505117-mac.json", 0x5785440u, 0x56C2070u, 0x566A870u)]
     [InlineData("27.1.0+2505719-touch-mac.json", 0x592DF00u, 0x58679F0u, 0x58101E8u)]
     public void Moves_only_the_reviewed_project_to_today_and_refuses_undo_after_the_queue_consumes_it(
@@ -237,7 +240,23 @@ public class ClubProjectsTests
         Assert.Equal(to, BitConverter.ToUInt32(facility, 0x10));
         Assert.Equal(from, BitConverter.ToUInt32(unrelated, 0x10));
         Assert.Equal(expiry, BitConverter.ToUInt32(activePlan, 0x38));
+        var reviewedPlan = Assert.IsType<StadiumPlan>(overview.Planning);
+        var beforeExpiry = activePlan.ToArray();
+        BitConverter.GetBytes(expiry ^ 0x200u).CopyTo(activePlan, 0x38);
+        Assert.Throws<Fm27Editor.Core.Players.StaleObjectException>(() => editor.ExpireStadiumPlan(club, reviewedPlan, today));
+        BitConverter.GetBytes(expiry).CopyTo(activePlan, 0x38);
+        BitConverter.GetBytes(expiry).CopyTo(closedPlan, 0x38);
+        Assert.Null(editor.ReadPlanExpiry(club));
+        Assert.Throws<Fm27Editor.Core.Players.StaleObjectException>(() => editor.ExpireStadiumPlan(club, reviewedPlan, today));
+        BitConverter.GetBytes(0x076C0201u).CopyTo(closedPlan, 0x38);
+        editor.ExpireStadiumPlan(club, reviewedPlan, today);
+        // 25 November 2026 is day 329, with the original 0x1200 flags.
+        BitConverter.GetBytes(0x07EA1349u).CopyTo(beforeExpiry, 0x38);
+        Assert.Equal(beforeExpiry, activePlan);
+        editor.ValidateExpiryUndo(memory, club, reviewedPlan, today);
+        Assert.False(editor.ReadPlanExpiry(club)!.Value.Plan.CanExpire(today));
         TestWorld.Set64(planningQueue, 8, planSlots + 8);
+        Assert.Throws<Fm27Editor.Core.Players.StaleObjectException>(() => editor.ValidateExpiryUndo(memory, club, reviewedPlan, today));
         Assert.Null(editor.ReadOverview(club).Planning);
         var due = Assert.Single(editor.Read(club));
         Assert.Equal(today, due.ScheduledDate);

@@ -73,7 +73,8 @@ internal static class ToolGrid
         return tb;
     }
 
-    public const double ToolsWidth = 166.0;
+    // Whole device pixels at 100%, 125%, 150% and 175% scaling.
+    public const double ToolsWidth = 160.0;
 
     /// <summary>Standard side-panel action button with crisp height, no text wrap, ellipsis, and tooltip.</summary>
     public static Button ToolButton(string text, Action onClick, string? tooltip = null, bool enabled = true)

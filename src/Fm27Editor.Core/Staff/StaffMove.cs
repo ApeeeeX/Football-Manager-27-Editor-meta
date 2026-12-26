@@ -29,6 +29,19 @@ public sealed class StaffMoveService(IProcessMemory memory, OffsetProfile profil
     TeamOffsets T => profile.Team ?? throw new InvalidOperationException("No team offsets");
     StaffOffsets S => profile.Staff ?? throw new InvalidOperationException("No staff offsets");
 
+    // The fast club catalogue is seeded from players. Staff may work at a club with no loaded players.
+    public ClubEntry ResolveEmployer(StaffRecord staff)
+    {
+        ValidateStaff(staff);
+        if (staff.Club is not { Address: > 0 } club || K.Id is not { } idAt ||
+            memory.ReadUInt64(club.Address) != moduleBase + K.ClubVtableRva)
+            throw new StaleObjectException("Staff employer is unavailable");
+        int id = BitConverter.ToInt32(memory.Read(club.Address + (ulong)idAt, 4));
+        if (id <= 0) throw new StaleObjectException("Invalid staff employer");
+        // Plan verifies the contract and reads both team lists directly before making any edits.
+        return new(club.Address, id, club.Name, club.ShortName, 0, [], club.Gender);
+    }
+
     public StaffMovePlan Plan(StaffRecord staff, ClubEntry from, ClubEntry to, DateOnly? gameDate = null, byte? newJob = null, int? newWage = null)
     {
         ValidateStaff(staff);
@@ -56,7 +69,9 @@ public sealed class StaffMoveService(IProcessMemory memory, OffsetProfile profil
         ulong employer = BitConverter.ToUInt64(contractBytes, C.Team);
         ulong senior = BitConverter.ToUInt64(contractBytes, seniorAt);
         byte job = contractBytes[jobAt];
-        if (contractOwner != staff.Address + (ulong)S.JobPersonAnchor || employer == 0 || senior == 0 || !SupportedJob(job))
+        // Existing department members can keep these roles. Do not offer them as new jobs.
+        bool retainDepartment = newJob is null && job is 38 or 46 or 62 or 86 or 88;
+        if (contractOwner != staff.Address + (ulong)S.JobPersonAnchor || employer == 0 || senior == 0 || (!SupportedJob(job) && !retainDepartment))
             throw new InvalidOperationException("Staff contract or job is not supported");
         if (memory.ReadUInt64(employer) != moduleBase + T.VtableRva || memory.ReadUInt64(senior) != moduleBase + T.VtableRva ||
             memory.ReadUInt64(employer + (ulong)C.TeamClub) != from.Address || memory.ReadUInt64(senior + (ulong)C.TeamClub) != from.Address)
@@ -78,9 +93,10 @@ public sealed class StaffMoveService(IProcessMemory memory, OffsetProfile profil
         {
             var header = Capture(headerAddress, 24, what + " header");
             ulong begin = BitConverter.ToUInt64(header, 0), end = BitConverter.ToUInt64(header, 8), cap = BitConverter.ToUInt64(header, 16);
+            if (begin == 0 && end == 0 && cap == 0) return new(headerAddress, 0, 0, 0, []);
             if (begin == 0 || end < begin || cap < end || (end - begin) % 8 != 0 || (cap - begin) % 8 != 0 || (cap - begin) / 8 > (ulong)max)
                 throw new InvalidOperationException($"Invalid {what} vector");
-            var items = Capture(begin, checked((int)(end - begin)), what + " entries");
+            byte[] items = begin == end ? [] : Capture(begin, checked((int)(end - begin)), what + " entries");
             return new(headerAddress, begin, end, cap, items);
         }
         var fromTeams = ReadVector(from.Address + (ulong)teamList, "source teams", 128);
@@ -125,13 +141,15 @@ public sealed class StaffMoveService(IProcessMemory memory, OffsetProfile profil
             sourceEntries[name] = (source, indices[0]);
         }
         if (active.Count == 0) throw new InvalidOperationException("Staff is not in any supported source department");
+        if (retainDepartment && !active.Contains(job switch { 38 or 46 => "Medical", 62 => "Coaching", _ => "Scouting" }))
+            throw new InvalidOperationException("Staff role does not match its department");
         var targets = newJob is { } role ? new List<string> { DepartmentOf(role) } : active;
         foreach (var name in targets)
         {
             int at = departments.Single(d => d.Item1 == name).Item2 ?? throw new InvalidOperationException("Missing staff department offset");
             var destination = ReadVector(to.Address + (ulong)at, "destination " + name);
             if (destination.Pointers().Contains(staff.StaffAddress)) throw new InvalidOperationException("Destination already contains this staff member");
-            if (destination.End == destination.Capacity && K.StaffAllocationClasses is null)
+            if (destination.Begin == 0 || (destination.End == destination.Capacity && K.StaffAllocationClasses is null))
             {
                 growth.Add(new(destination.Header, staff.StaffAddress, name));
                 continue;

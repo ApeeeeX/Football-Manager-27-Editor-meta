@@ -51,6 +51,30 @@ public sealed partial class MainWindow
     }
     readonly Dictionary<ulong, ContractDraft> contractDrafts = [];
     IReadOnlyList<ClubEntry>? clubCache;
+
+    // A move invalidates the club directory. Rebuild it from the live player catalogue,
+    // even if the player grid is filtered or another screen is open.
+    async Task LoadMoveClubs(Button picker, TextBlock error, Action<IReadOnlyList<ClubEntry>> ready)
+    {
+        var session = backend.Session;
+        var data = backend.Data;
+        bool CurrentSave() => !backend.SaveChanged && ReferenceEquals(data, backend.Data) &&
+            backend.State.Status == ConnectionStatus.Connected && ReferenceEquals(session, backend.Session);
+        picker.IsEnabled = false;
+        try
+        {
+            var clubs = await Task.Run(() => session.LoadClubs(session.Players.LoadAll()));
+            if (!CurrentSave()) return;
+            picker.IsEnabled = true;
+            ready(clubCache ??= clubs);
+        }
+        catch (Exception ex)
+        {
+            if (!CurrentSave()) return;
+            error.Text = UserMessage.For(ex);
+            error.IsVisible = true;
+        }
+    }
     IReadOnlyDictionary<int, CompetitionInfo>? competitionCache;
 
     static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
@@ -972,13 +996,7 @@ public sealed partial class MainWindow
 
         if (clubCache is null)
         {
-            var players = rows.OfType<PlayerRecord>().ToArray();
-            var session = backend.Session;
-            _ = Task.Run(() => session.LoadClubs(players)).ContinueWith(task => Avalonia.Threading.Dispatcher.UIThread.Post(() =>
-            {
-                if (task.IsFaulted) { warning.Text = UserMessage.For(task.Exception!.InnerException!); warning.IsVisible = true; return; }
-                clubCache = all = task.Result; FilterClubs();
-            }));
+            _ = LoadMoveClubs(target, warning, clubs => { all = clubs; FilterClubs(); });
         }
         else FilterClubs();
 

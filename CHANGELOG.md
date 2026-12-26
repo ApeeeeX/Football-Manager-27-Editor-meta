@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.5.8
+
+- **Club squads** — Opening a club selects its first team even when the first player is on loan. A missing player detail no longer hides the rest of the squad. If the squad list is empty, the editor checks live playing-team links.
+- **Staff moves** — Move staff into empty departments and keep more existing roles when their department matches. Staff at clubs without loaded players can now move to a listed club.
+- **Transfers** — Immediate moves can now handle a player listed in the reserves of the parent or borrowing club. The editor checks membership before writing and explains when a loan cannot be verified. Player and staff destination pickers now wait for the full club list.
+
+## 1.5.7
+
+- **Football Manager 27.2.1+2536568** is supported on Steam and Game Pass (Xbox app) for Windows, and on Steam and Apple Arcade (FM Touch) for macOS.
+- **Steam on macOS** — Fixed a crash during memory allocation checks with System Integrity Protection enabled. After updating the editor, restart FM through Steam to load the new plugin.
+- **Stuck stadium plans ([#8](https://github.com/Jackhamerp24/Football-Manager-27-Editor/issues/8))** — Back up your save. In Clubs → Information, choose **Expire stadium plan**, save changes in the editor, then press Continue in FM. The plan expires on the next in-game day. The editor leaves the existing stadium and its capacity unchanged.
+- **Stadium data** — The editor now reads the correct ownership type and stadium flags on this build. The build detection tool checks both fields when generating profiles.
+
 ## 1.5.6
 
 - **Football Manager 27.1.1:** supported on Steam Windows, Game Pass and Steam macOS. FM Touch has no 27.1.1 update yet.

@@ -186,6 +186,7 @@ public static class NewBuildDiscoverer
                 discoveredRootPaths.Remove("gameDate.crossCheck.rootRva");
             }
         }
+        ProbeStadiumFields(memory, game.ModuleBase, provisional, working, rawBase, structuralOverrides, items);
         ProbeCorporateFacilities(memory, game.ModuleBase, provisional, working, rawBase, structuralOverrides, items);
         ProbeFutureTransferDateVector(memory, game.ModuleBase, provisional, working, rawBase, structuralOverrides, items);
         ProbeProposalChangedFlag(memory, game.ModuleBase, provisional, working, rawBase, structuralOverrides, items);
@@ -1072,6 +1073,52 @@ public static class NewBuildDiscoverer
                 items.Add(new("gameDate.crossCheck.dateOffset", DiscoveryStatus.Warn, "MISMATCH",
                     $"Could not locate {expectedDate:yyyy-MM-dd} in crossCheck object"));
             }
+        }
+    }
+
+    // Use the three independent OwnerType anchors in calibration/manifest.json.
+    // Only accept a unique match. A custom database may change the ownership of a ground.
+    static void ProbeStadiumFields(IProcessMemory memory, ulong moduleBase, OffsetProfile profile,
+        JsonObject working, JsonObject rawBase, HashSet<string> overrides, List<DiscoveryItem> items)
+    {
+        if (profile.Stadium is not { } layout ||
+            !layout.Fields.TryGetValue(Stadiums.StadiumField.OwnerType, out var owner) || owner.Path.Count != 1) return;
+        const string key = "stadium.fields.OwnerType.path";
+        try
+        {
+            var venues = new Stadiums.StadiumRepository(memory, profile, moduleBase).LoadAll();
+            int[] ids = [680, 5114325, 102969];
+            var anchors = ids.Select(id => venues.Single(s => s.Id == id)).ToArray();
+            int start = owner.Path[0];
+            int end = Math.Min(start + 8, layout.RecordStride > 0 ? layout.RecordStride : 0xC0);
+            var rows = anchors.Select(s => memory.Read(s.Address + (ulong)start, end - start)).ToArray();
+            var candidates = Enumerable.Range(0, end - start)
+                .Where(i => rows[0][i] == 1 && rows[1][i] == 2 && rows[2][i] == 0).ToArray();
+            if (candidates.Length != 1) throw new InvalidOperationException($"owner candidates: {candidates.Length}");
+            Record(key, start + candidates[0], "Old Trafford, Etihad and Wembley ownership");
+            // All three have undersoil heating. Require both heated and unheated venues in the full sample.
+            int mask = layout.FlagBits[Stadiums.StadiumFlag.HasUndersoilHeating];
+            var flags = Enumerable.Range(0, end - start)
+                .Where(i => i > candidates[0] && rows.All(row => (row[i] & mask) != 0)).ToArray();
+            if (flags.Length != 1) throw new InvalidOperationException($"flag candidates: {flags.Length}");
+            int offset = start + flags[0];
+            var sample = venues.Take(512).Select(s => memory.Read(s.Address + (ulong)offset, 1)[0]).ToArray();
+            if (!sample.Any(b => (b & mask) == 0) || !sample.Any(b => (b & mask) != 0))
+                throw new InvalidOperationException("No variation in heating flags");
+            Record("stadium.flags", offset, "heating flag across three anchors and mixed sample");
+        }
+        catch (Exception ex)
+        {
+            items.Add(new("stadium.layout", DiscoveryStatus.Warn, "check manually", ex.Message,
+                "Check owner type and flags against known stadiums before enabling writes."));
+        }
+
+        void Record(string path, int offset, string detail)
+        {
+            string value = $"0x{offset:X}";
+            ProfileJsonResolver.SetByPath(working, path, value);
+            RecordStructuralIfDifferent(rawBase, path, value, overrides);
+            items.Add(new(path, DiscoveryStatus.Pass, value, detail));
         }
     }
 

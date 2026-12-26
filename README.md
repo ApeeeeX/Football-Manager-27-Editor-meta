@@ -6,9 +6,9 @@
 
 English | [Tiếng Việt](README.vi.md)
 
-A live in-game editor for **Football Manager 27** and **Football Manager Touch** on **Windows (Steam and Xbox / Game Pass)** and **macOS Apple silicon (Steam and Touch)**. It reads and writes the memory of the running game (`fm.exe` / `game_plugin.dll` on Windows; `Football Manager 27` or `Football Manager Touch` / `game_plugin` on macOS via a small helper installed once on first connect) without modifying game files on disk.
+A live in-game editor for **Football Manager 27** and **Football Manager Touch** on **Windows (Steam and Xbox / Game Pass)** and **macOS Apple silicon (Steam and Touch)**. It reads and writes the memory of the running game (`fm.exe` / `game_plugin.dll` on Windows; `Football Manager 27` or `Football Manager Touch` / `game_plugin` on macOS via a plugin or helper) without modifying game files on disk.
 
-For single-player, offline saves only. Do not use it online or in shared saves. Back up your save before editing; changes land in memory right away, and FM redraws the screen after you press **Continue**.
+For single-player, offline saves only. Do not use it online or in shared saves. Back up your save before editing. Select **Save** in the editor to write changes to memory, then press **Continue** in FM to refresh the screen.
 
 ## How it works
 
@@ -24,10 +24,10 @@ Each active build is checked against live memory, calibration values, byte-exact
 
 | Platform | Edition | Supported builds | Notes |
 |---|---|---|---|
-| **Windows 10/11 (x64)** | **Steam** | **`27.1.0+2505117`**, `27.0.1+2503222`, `27.0.1+2494687`, `27.0.0+2493426`, `27.0.0+2486695` | Full read/write support, dual-role player-staff support, x64 runtime hooks |
-| **Windows 10/11 (x64)** | **Xbox / Game Pass** | **`27.1.0+2505117`**, `27.0.1+2494687`, `27.0.0+2493426` | Full parity with Steam, dual-role player-staff support |
-| **macOS 13+ (Apple silicon)** | **FM27 Steam** | **`27.1.0+2505117`**, `27.0.1+2503222` | NativeAOT `.dmg`, ARM64 runtime hooks, verified Continue + Load Game crash gate |
-| **macOS 13+ (Apple silicon)** | **FM27 Touch** | **`27.1.0+2505719`**, `27.0.1+2503222`, `27.0.0+2492889` *(experimental)* | NativeAOT `.dmg`, `27.1.0`/`27.0.1` verified Continue + Load Game crash gate (Touch has no referee list) |
+| **Windows 10/11 (x64)** | **Steam** | **`27.2.1+2536568`**, `27.1.1+2511875`, `27.1.0+2505117`, `27.0.1+2503222`, `27.0.1+2494687`, `27.0.0+2493426`, `27.0.0+2486695` | Full read/write support, dual-role player-staff support, x64 runtime hooks |
+| **Windows 10/11 (x64)** | **Xbox / Game Pass** | **`27.2.1+2536568`**, `27.1.1+2511875`, `27.1.0+2505117`, `27.0.1+2494687`, `27.0.0+2493426` | Full parity with Steam, dual-role player-staff support |
+| **macOS 13+ (Apple silicon)** | **FM27 Steam** | **`27.2.1+2536568`**, `27.1.1+2511875`, `27.1.0+2505117`, `27.0.1+2503222` | NativeAOT `.dmg`, ARM64 runtime hooks, verified Continue + Load Game crash gate |
+| **macOS 13+ (Apple silicon)** | **FM27 Touch** | **`27.2.1+2536568`**, `27.1.0+2505719`, `27.0.1+2503222`, `27.0.0+2492889` *(experimental)* | NativeAOT `.dmg`, `27.2.1`, `27.1.0`, `27.0.1` verified Continue + Load Game crash gate (Touch has no referee list) |
 
 Other builds need a new offset profile; see [After a game patch](#after-a-game-patch).
 
@@ -41,10 +41,17 @@ Download the latest binaries from [Releases](../../releases/latest):
 | **`Fm27Editor-mac-arm64.dmg`** | **macOS (Apple silicon)** | The desktop editor app for both FM27 Steam and FM27 Touch |
 | `Fm27Editor.Tools.exe` | Windows (x64) | Command-line tools (`players`, `set`, `verify`, `newbuild`, `verify-build`) |
 
-Start FM27 or FM27 Touch and load a save first:
+Install the editor for your platform.
 
 - **Windows:** run `Fm27Editor.exe` (no administrator rights needed).
-- **macOS:** open the `.dmg` and drag **FM27 Editor** to `/Applications`. The app is ad-hoc signed rather than Apple notarised, so on first launch open **System Settings → Privacy & Security → Open Anyway** (on macOS 13–14, right-click the app and choose **Open**). On first connect, macOS prompts once for your password to install `Fm27EditorHelper`.
+- **macOS:** open the `.dmg` and drag **FM27 Editor** to `/Applications`. The app is ad-hoc signed rather than Apple notarised, so on first launch open **System Settings → Privacy & Security → Open Anyway** (on macOS 13–14, right-click the app and choose **Open**). macOS may ask for an administrator password to install or update `Fm27EditorHelper`.
+- **Steam on Mac with SIP enabled** — Open the editor and follow **Set up** if prompted. If you already use the plugin, open the updated editor first, then restart FM through Steam to load the new plugin. You can leave SIP enabled.
+
+Load your save in FM, then select **Load Game** in the editor.
+
+### Clearing a stuck stadium plan
+
+Back up your save. Go to **Clubs → Information** and choose **Expire stadium plan** if the club has a single eligible plan. Select **Save** in the editor, then press **Continue** in FM. The plan expires on the next in-game day. The club keeps its current ground and capacity.
 
 ### Build provenance and system access
 

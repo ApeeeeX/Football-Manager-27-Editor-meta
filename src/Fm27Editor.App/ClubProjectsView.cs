@@ -10,6 +10,47 @@ namespace Fm27Editor.App;
 
 public sealed partial class MainWindow
 {
+    Control BuildStadiumExpiryCard(GameSession session, ClubEntry club, ClubDraft draft)
+    {
+        var body = new StackPanel { Margin = new Thickness(10, 4), Spacing = 6 };
+        var card = UiKit.Card("New stadium", body);
+        try
+        {
+            var projects = new ClubProjects(session.Memory, session.Profile, session.ModuleBase);
+            if ((draft.PlanExpiry ?? projects.ReadPlanExpiry(club)) is not { } entry)
+            {
+                card.IsVisible = false;
+                return card;
+            }
+
+            var (plan, today) = entry;
+            body.Children.Add(new TextBlock { Text = Loc.F("Planning · Expires {0}", DateSetting.Format(plan.ExpiryDate!.Value)) });
+            if (!session.CanWrite || !plan.CanExpire(today)) return card;
+            body.Children.Add(new TextBlock
+            {
+                Text = Loc.F("Back up your save. Expire this plan on {0}? Save changes, then press Continue in FM.",
+                    DateSetting.Format(today.AddDays(1))),
+                TextWrapping = TextWrapping.Wrap,
+            });
+            var action = new Button { HorizontalAlignment = HorizontalAlignment.Left };
+            void Update() => action.Content = draft.PlanExpiry is null ? Loc.S("Expire stadium plan") : Loc.S("Undo expiry");
+            Update();
+            action.Click += (_, _) =>
+            {
+                if (backend.SaveChanged || !ReferenceEquals(session, backend.Session)) return;
+                draft.PlanExpiry = draft.PlanExpiry is null ? entry : null;
+                Update();
+                UpdateClubStatusFromDraft();
+            };
+            body.Children.Add(action);
+        }
+        catch (Exception ex)
+        {
+            body.Children.Add(new TextBlock { Text = UserMessage.For(ex), TextWrapping = TextWrapping.Wrap });
+        }
+        return card;
+    }
+
     Control BuildClubProjectsCard(GameSession session, ClubEntry club)
     {
         var data = backend.Data;

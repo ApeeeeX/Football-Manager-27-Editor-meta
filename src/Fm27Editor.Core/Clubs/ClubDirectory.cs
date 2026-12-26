@@ -18,9 +18,8 @@ public sealed record ClubEntry(ulong Address, int? Id, string? Name, string? Sho
 
 /// <summary>
 /// Every club and team in memory, from one pass over the writable heap: objects with the club vtable, and
-/// objects with the team vtable whose club pointer leads to one of them. The first team is the team most of
-/// whose squad is contracted to that team itself; reserve and youth players are contracted to the first team
-/// (Lacey at Paris SG 2 is contracted to PSG's first team).
+/// objects with the team vtable whose club pointer leads to one of them. Prefer the club's senior team
+/// pointer over inferring it from a player who may be on loan.
 /// </summary>
 public static class ClubDirectory
 {
@@ -108,15 +107,30 @@ public static class ClubDirectory
             ulong begin = BitConverter.ToUInt64(teamBuf, t.Squad);
             ulong end = BitConverter.ToUInt64(teamBuf, t.Squad + 8);
             ulong cap = BitConverter.ToUInt64(teamBuf, t.Squad + 16);
-            if (begin == 0 || end < begin || cap < end || (cap - begin) / 8 > MaxSquad) continue;
+            if ((begin == 0 && (end != 0 || cap != 0)) || end < begin || cap < end || (end - begin) % 8 != 0 ||
+                (cap - begin) % 8 != 0 || (cap - begin) / 8 > MaxSquad) continue;
             int count = (int)((end - begin) / 8);
-            // First team: its first squad player is contracted to the team itself (one check per team keeps the scan fast).
-            bool first = count > 0 && TryQ(memory, begin, out ulong player)
+            bool first = SeniorTeam(club) is { } senior ? team == senior
+                         : count > 0 && TryQ(memory, begin, out ulong player)
                          && TryQ(memory, profile.PlayerField(memory, moduleBase, player, c.PlayerContract), out ulong contract) && contract != 0
                          && TryQ(memory, contract + (ulong)c.Team, out ulong contractTeam) && contractTeam == team;
             if (!teamsByClub.TryGetValue(club, out var list)) teamsByClub[club] = list = [];
             list.Add(new TeamEntry(team, club, begin, count, (int)((cap - begin) / 8), first));
         }
+        ulong? SeniorTeam(ulong club)
+        {
+            if (k.Lists?.Teams is not { } at) return null;
+            ulong header = club + (ulong)at;
+            if (!TryQ(memory, header, out var start) || start == 0 ||
+                !TryQ(memory, header + 8, out var end) || end <= start ||
+                !TryQ(memory, header + 16, out var cap) || cap < end || cap - start > 128 * 8 ||
+                (end - start) % 8 != 0 || (cap - start) % 8 != 0 ||
+                !TryQ(memory, start, out var senior) || senior == 0 ||
+                !TryQ(memory, senior, out var vt) || vt != teamVt ||
+                !TryQ(memory, senior + (ulong)c.TeamClub, out var owner) || owner != club) return null;
+            return senior;
+        }
+
         int clubReadSize = Math.Max(0xD0, k.Finance is { } fin ? fin.Pointer + 8 : 0xD0);
         if (memory is ReadAheadMemory clubRam) clubRam.Prefetch(clubSet.ToArray(), clubReadSize);
         var clubBuf = new byte[0xD0];

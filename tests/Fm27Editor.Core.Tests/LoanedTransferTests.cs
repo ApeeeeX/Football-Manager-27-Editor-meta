@@ -34,17 +34,17 @@ public sealed class LoanedTransferTests
             Profile = OffsetProfile.LoadFile(Path.Combine(AppContext.BaseDirectory, "offsets", profileFile));
             var player = Memory.Map(Player, 0x700);
             Put(player, 0, Module + Profile.PlayerVtableRvas[0]);
-            Put(player, 0x130, BorrowTeam); Put(player, 0x138, BorrowTeam);
-            Put(player, 0x330, Contract); Put(player, 0x338, Holder);
+            Put(player, Profile.Team!.PlayerTeam, BorrowTeam); Put(player, Profile.Team.PlayerTeam + 8, BorrowTeam);
+            Put(player, Profile.Contract!.PlayerContract, Contract); Put(player, Profile.FutureTransfers!.CurrentLoanHolder!.Value, Holder);
             var contract = Memory.Map(Contract, 0x100);
             Put(contract, 0, Module + Profile.Contract!.ContractVtableRva);
-            Put(contract, 8, Player + 0x288); Put(contract, 0x10, ParentTeam); Put(contract, 0x18, ParentTeam);
+            Put(contract, 8, Player + (ulong)Profile.Relations!.PlayerPerson); Put(contract, 0x10, ParentTeam); Put(contract, 0x18, ParentTeam);
             BitConverter.GetBytes(3000).CopyTo(contract, 0x20);
             Put(Memory.Map(Holder, 0x20), 0, Loan);
             var loan = Memory.Map(Loan, 0x100);
             Convert.FromHexString(loanSnapshot).CopyTo(loan, 0);
             Put(loan, 0, Module + Profile.FutureTransfers!.LoanContractVtable);
-            Put(loan, 8, Player + 0x288); Put(loan, 0x10, BorrowTeam); Put(loan, 0x18, BorrowTeam);
+            Put(loan, 8, Player + (ulong)Profile.Relations!.PlayerPerson); Put(loan, 0x10, BorrowTeam); Put(loan, 0x18, BorrowTeam);
             MakeClub(ParentClub, ParentFinance); MakeClub(BuyerClub, BuyerFinance); MakeClub(BorrowClub, BorrowFinance);
             MakeTeam(ParentTeam, ParentClub, ParentSquad, [Player, Other]);
             MakeTeam(BorrowTeam, BorrowClub, BorrowSquad, [Other, Player, Other + 8]);
@@ -83,6 +83,29 @@ public sealed class LoanedTransferTests
             for (int i = 0; i < members.Length; i++) Put(data, i * 8, members[i]);
         }
         public ulong Q(ulong address) => Memory.ReadUInt64(address);
+        public void PlayForBorrowerReserves(bool duplicate)
+        {
+            const ulong list = 0x74000000;
+            var teams = Memory.Map(list, 16);
+            Put(teams, 0, BorrowTeam);
+            Put(teams, 8, ReserveTeam);
+            Assert.True(Memory.TryWrite(BorrowClub + 0x18,
+                [.. BitConverter.GetBytes(list), .. BitConverter.GetBytes(list + 16), .. BitConverter.GetBytes(list + 16)]));
+            if (!duplicate) Assert.True(Memory.TryWrite(BorrowSquad + 8, BitConverter.GetBytes(Other + 32)));
+            Assert.True(Memory.TryWrite(Player + (ulong)Profile.Team!.PlayerTeam, BitConverter.GetBytes(ReserveTeam)));
+            MakeTeam(ReserveTeam, BorrowClub, ReserveSquad, [Player, Other]);
+        }
+        public void MoveParentEntryToReserves()
+        {
+            Assert.True(Memory.TryWrite(ParentSquad, BitConverter.GetBytes(Other + 32)));
+            const ulong list = 0x73000000;
+            var teams = Memory.Map(list, 16);
+            Put(teams, 0, ParentTeam);
+            Put(teams, 8, ReserveTeam);
+            Assert.True(Memory.TryWrite(ParentClub + 0x18,
+                [.. BitConverter.GetBytes(list), .. BitConverter.GetBytes(list + 16), .. BitConverter.GetBytes(list + 16)]));
+            MakeTeam(ReserveTeam, ParentClub, ReserveSquad, [Player, Other]);
+        }
         public TransferPlan Plan() => Service.Plan(Record, [Parent, Buyer], Buyer, 51284922);
         public ulong Allocate(int length) { ulong address = nextAllocation; nextAllocation += 0x1000; Memory.Map(address, length); return address; }
     }
@@ -125,6 +148,67 @@ public sealed class LoanedTransferTests
         Assert.Throws<StaleObjectException>(() => w.Service.Apply(plan));
         Assert.Equal(writes, w.Memory.Writes); Assert.Equal(Holder, w.Q(Player + 0x338));
         Assert.Equal(ParentTeam, w.Q(Contract + 0x10));
+    }
+
+    const ulong ReserveTeam = 0x43000000, ReserveSquad = 0x53000000;
+
+    [Theory]
+    [InlineData("27.2.1+2536568-gamepass.json")]
+    [InlineData("27.2.1+2536568-steam.json")]
+    [InlineData("27.2.1+2536568-mac.json")]
+    [InlineData("27.2.1+2536568-touch-mac.json")]
+    public void Borrower_reserves_require_unique_membership(string profile)
+    {
+        var w = new World(profile);
+        w.PlayForBorrowerReserves(false);
+        w.Service.Apply(w.Plan());
+        Assert.Equal(ReserveSquad + 8, w.Q(ReserveTeam + 0x40));
+        Assert.Equal(Other, w.Q(ReserveSquad));
+        Assert.Equal(BorrowSquad + 24, w.Q(BorrowTeam + 0x40));
+        Assert.Equal(BuyerTeam, w.Q(Player + (ulong)w.Profile.Team!.PlayerTeam));
+        var ambiguous = new World(profile);
+        ambiguous.PlayForBorrowerReserves(true);
+        Assert.Throws<StaleObjectException>(() => ambiguous.Plan());
+    }
+
+    [Fact]
+    public void Empty_parent_senior_squad_does_not_hide_reserve_entry()
+    {
+        var w = new World("27.2.1+2536568-steam.json");
+        w.MoveParentEntryToReserves();
+        Assert.True(w.Memory.TryWrite(ParentTeam + 0x38, new byte[24]));
+        w.Service.Apply(w.Plan());
+        Assert.Equal(ReserveSquad + 8, w.Q(ReserveTeam + 0x40));
+    }
+
+    [Theory]
+    [InlineData("27.2.1+2536568-gamepass.json")]
+    [InlineData("27.2.1+2536568-steam.json")]
+    [InlineData("27.2.1+2536568-mac.json")]
+    [InlineData("27.2.1+2536568-touch-mac.json")]
+    public void Immediate_transfer_removes_the_verified_reserve_entry_only(string profile)
+    {
+        var w = new World(profile);
+        w.MoveParentEntryToReserves();
+        var plan = w.Plan();
+        w.Service.Apply(plan);
+        Assert.Equal(ParentSquad + 16, w.Q(ParentTeam + 0x40));
+        Assert.Equal(ReserveSquad + 8, w.Q(ReserveTeam + 0x40));
+        Assert.Equal(Other, w.Q(ReserveSquad));
+        Assert.Equal(BorrowSquad + 16, w.Q(BorrowTeam + 0x40));
+        Assert.Equal(BuyerTeam, w.Q(Contract + 0x10));
+    }
+
+    [Fact]
+    public void Reserve_reassignment_before_apply_rejects_the_entire_transfer()
+    {
+        var w = new World("27.2.1+2536568-gamepass.json");
+        w.MoveParentEntryToReserves();
+        var plan = w.Plan();
+        Assert.True(w.Memory.TryWrite(ReserveTeam + 0x30, BitConverter.GetBytes(BuyerClub)));
+        int writes = w.Memory.Writes;
+        Assert.Throws<StaleObjectException>(() => w.Service.Apply(plan));
+        Assert.Equal(writes, w.Memory.Writes);
     }
 
     [Fact]

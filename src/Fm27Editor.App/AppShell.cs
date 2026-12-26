@@ -1560,8 +1560,7 @@ public sealed partial class MainWindow
         try
         {
             var session = backend.Session;
-            var players = rows;
-            var clubs = clubCache ?? await Task.Run(() => session.LoadClubs(players.OfType<PlayerRecord>().ToArray()));
+            var clubs = clubCache ?? await Task.Run(() => session.LoadClubs(session.Players.LoadAll()));
             if (busy || backend.SaveChanged || requestGeneration != generation) return;
             clubCache = clubs;
             var club = clubs.FirstOrDefault(c => c.Address == address);

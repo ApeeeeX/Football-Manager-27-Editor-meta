@@ -118,6 +118,8 @@ scripts/check-release-log.sh origin/main HEAD
 
 ## 9. Supporting a new game build
 
+**Standard calibration save.** When the owner says the standard save is loaded, use `work-27.fm` (15 December 2026). Do not ask them to reconfirm the save or supply known counts. The independent FMRTE baseline used for the Steam macOS 27.1.1 verification is `--expect-players 50038 --expect-staff 23396 --expect-humans 3`. Use the verifier's existing tolerances. Check the calibration manifest, release logs and prior verification receipts before asking for any missing information. Investigate discrepancies locally first. Only ask if a specific unresolved discrepancy or missing input blocks the next step, and explain what was checked.
+
 Every step ends in a PASS/WARN/MANUAL or PASS/FAIL line, never a judgement call.
 
 1. Load a save in the new build (a throwaway calibration save).

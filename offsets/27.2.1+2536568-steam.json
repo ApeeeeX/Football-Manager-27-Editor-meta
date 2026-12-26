@@ -1,0 +1,219 @@
+{
+  "extends": "layouts/windows.json",
+  "build": "27.2.1\u002B2536568",
+  "module": "game_plugin.dll",
+  "buildStringRva": "0x4C96772",
+  "imageSize": "0x188FF000",
+  "peTimestamp": "0x6B1BD38E",
+  "readOnly": false,
+  "agreementRegionVtable": "0x4F85718",
+  "agreementVtable": "0x4E4F4B8",
+  "award": {
+    "vtable": "0x4EB5158",
+    "listRootRva": "0x58CA6F0",
+    "listOffset": "0x30"
+  },
+  "club": {
+    "finance": {
+      "compactVtable": "0x4EAF628",
+      "vtable": "0x4EAFAF8"
+    },
+    "lists": {
+      "cultureVtable": "0x4CC57D8",
+      "visionHolderVtable": "0x4F77508",
+      "cultureVtables": [
+        "0x4CC57D8",
+        "0x4F86608",
+        "0x4CC58C8"
+      ],
+      "visionHolderVtables": [
+        "0x4F77508",
+        "0x4F77608",
+        "0x4F77688",
+        "0x4F77588",
+        "0x4F77318"
+      ]
+    },
+    "projects": {
+      "managerVtable": "0x4F52E00",
+      "stadiumChanges": {
+        "tableVtable": "0x4E442D8",
+        "vtable": "0x50AE888",
+        "tableRoot": "0x58D9650"
+      },
+      "upgrades": {
+        "vtable": "0x4CF61E8"
+      },
+      "managerRoot": "0x58DA418"
+    },
+    "transferClauses": {
+      "appearanceFeeVtable": "0x4F80CF8",
+      "competitionBonusVtable": "0x4F80B98",
+      "sellOnVtable": "0x4E5D428"
+    },
+    "vtable": "0x4E97948"
+  },
+  "competition": {
+    "clubSwap": {
+      "statsVtable": "0x4FA44F8"
+    },
+    "fixtures": {
+      "nameVtable": "0x4CCF168",
+      "vtable": "0x4E72F18"
+    },
+    "prizeMoney": {
+      "holderVtable": "0x4E9F578",
+      "prizeVtable": "0x4F8E4C8",
+      "stageVtable": "0x4F8BD88"
+    },
+    "squadRulesContainerVtable": "0x4EA97B8",
+    "vtable": "0x4E9D308",
+    "listRootRva": "0x58CCC28",
+    "listOffset": "0x280"
+  },
+  "contract": {
+    "vtable": "0x4CB6E48"
+  },
+  "gameUiVtable": "0x4C96F48",
+  "inMatch": {
+    "dataVtable": "0x5000F88",
+    "playerVtable": "0x5000D68"
+  },
+  "nation": {
+    "containerVtable": "0x4EA97B8",
+    "preferences": {
+      "teamVtable": "0x4EA97B8"
+    },
+    "rivalries": {
+      "teamVtable": "0x4EA97B8"
+    },
+    "teams": {
+      "teamVtable": "0x4F7EC88"
+    },
+    "vtable": "0x4E9CE88",
+    "listRootRva": "0x58CCC28",
+    "listOffset": "0x3C0"
+  },
+  "nationAppointmentVtable": "0x4CB73B8",
+  "player": {
+    "callUps": {
+      "vtable": "0x4F7EC88",
+      "listRva": "0x58D98B0"
+    },
+    "careerPlans": {
+      "continentVtable": "0x4F935F8"
+    },
+    "cities": {
+      "vtable": "0x4FA3E78",
+      "listRootRva": "0x58D9800"
+    },
+    "futureTransfers": {
+      "fullContractVtable": "0x4CB6E48",
+      "loanContractVtable": "0x4F85D08"
+    },
+    "injuries": {
+      "typeVtable": "0x4E4F208"
+    },
+    "languages": {
+      "languageVtable": "0x50DFB08"
+    },
+    "proposals": {
+      "bClubMoveVtable": "0x4E5B8E8",
+      "loanVtable": "0x4FDEA78",
+      "managerVtable": "0x4E5AA90",
+      "transferVtable": "0x510F0E8",
+      "trialVtable": "0x4E63448",
+      "managerRva": "0x58C9718",
+      "listRootRva": "0x58CAB00",
+      "changedFlag": "0x50"
+    },
+    "relations": {
+      "retiredPersonPointersVtable": "0x4E7F478",
+      "retiredPersonStringsVtable": "0x4E7EC68",
+      "personVtable": "0x4EE6B68",
+      "staffPersonVtable": "0x4F49EA8"
+    },
+    "promises": {
+      "globalRootRva": "0x58CA010",
+      "globalVector": "0xF8"
+    },
+    "subtypeInsertions": [
+      {
+        "vtable": "0x5142848",
+        "at": "0x280",
+        "length": "0xF8"
+      }
+    ]
+  },
+  "retirementManagerVtable": "0x5093560",
+  "stadium": {
+    "vtable": "0x4FAF128",
+    "listRootRva": "0x58CCC28",
+    "listOffset": "0x900",
+    "fields": {
+      "OwnerType": {
+        "path": "0xB7"
+      }
+    },
+    "flags": "0xBA"
+  },
+  "team": {
+    "vtable": "0x4E9E6B8"
+  },
+  "youthCandidates": {
+    "managerVtable": "0x50A8190",
+    "managerRootRva": "0x58CDAC8"
+  },
+  "gameDate": {
+    "primary": {
+      "objectVtable": "0x4E5AAD8",
+      "rootRva": "0x58CAB00"
+    }
+  },
+  "staff": {
+    "personDetails": {
+      "personVtable": "0x4F49EA8"
+    },
+    "personListRootRva": "0x58D9710",
+    "jobPersonAnchor": "0x0",
+    "kinds": [
+      {
+        "personVtable": "0x4F49EA8",
+        "staffVtable": "0x4F49E38",
+        "staffPart": "0x100"
+      },
+      {
+        "personVtable": "0x5142D78",
+        "staffVtable": "0x5142830",
+        "staffPart": "0x100"
+      },
+      {
+        "personVtable": "0x4E7CFE8",
+        "staffVtable": "0x4E7CF7C",
+        "staffPart": "0x440",
+        "manager": true
+      }
+    ]
+  },
+  "gameUiRva": "0x58C9870",
+  "playerList": {
+    "rootRva": "0x58D96C8"
+  },
+  "retirementManagerRva": "0x58CD820",
+  "teamTactics": {
+    "managersRva": "0x58CD8D0"
+  },
+  "forceAccept": {
+    "boardRequestsRva": "0x15E2FE7",
+    "boardRequestsOriginal": "0F 85 07 01 00 00",
+    "clubVisionRva": "0x1DEE46F",
+    "clubVisionOriginal": "78 78"
+  },
+  "vectorAllocator": {
+    "instanceRva": "0x58D6368"
+  },
+  "playerVtables": [
+    "0x4EE6638",
+    "0x5142848"
+  ]
+}

@@ -38,6 +38,15 @@ public static class UserMessage
         PartialClauseWriteException => Loc.S("Some clause fields may have been saved. Reload before retrying."),
         GameNotReadyException => Loc.T("The game is loading a save or has no save loaded. Wait until it is in game, then press Load Game.",
             "FM đang tải save hoặc chưa có save. Chờ vào game rồi nhấn Load Game."),
+        StaleObjectException { Message: "The player is not uniquely present in both loan squads" or "Ambiguous loan squad membership" } =>
+            Loc.T("Can't match this player to exactly one squad at each club. Check both clubs on the loan.",
+                "Không xác định được duy nhất một đội ở mỗi CLB. Hãy kiểm tra đội hình của cả CLB chủ quản và CLB mượn."),
+        StaleObjectException { Message: "The current loan could not be verified" } =>
+            Loc.T("Check the playing club and parent club in FM. No verifiable loan contract links them.",
+                "Kiểm tra CLB đang thi đấu và CLB chủ quản trong FM. Chưa xác minh được hợp đồng mượn giữa hai CLB."),
+        StaleObjectException { Message: "The player's teams changed while planning" } =>
+            Loc.T("The playing team and loan contract disagree. Check which squad the player is registered with.",
+                "Đội đang thi đấu khác đội trên hợp đồng mượn. Hãy kiểm tra đội đăng ký cầu thủ."),
         StaleObjectException => Loc.S("Game data changed. Reload before retrying."),
         MemoryAccessException => Loc.S("Couldn't access game data. Check that a save is loaded and retry."),
         AggregateException => Loc.S("The edit failed and could not be fully restored. Reload your backup save before continuing."),

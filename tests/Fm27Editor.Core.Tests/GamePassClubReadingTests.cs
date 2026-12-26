@@ -6,6 +6,44 @@ namespace Fm27Editor.Core.Tests;
 
 public class GamePassClubReadingTests
 {
+    [Theory]
+    [InlineData("27.2.1+2536568-gamepass.json", 0x130, 0x294)]
+    [InlineData("27.2.1+2536568-steam.json", 0x130, 0x294)]
+    [InlineData("27.2.1+2536568-mac.json", 0x128, 0x394)]
+    [InlineData("27.2.1+2536568-touch-mac.json", 0x78, 0x2E4)]
+    public void Empty_squad_uses_only_revalidated_players_and_does_not_guess_senior_team_from_contracts(string file, int playingTeam, int id)
+    {
+        var profile = Fm27Editor.Core.Offsets.OffsetProfile.LoadFile(Path.Combine(AppContext.BaseDirectory, "offsets", file));
+        var memory = new FakeMemory();
+        const ulong module = TestWorld.ModuleBase, club = 0x30000000, team = 0x40000000, player = 0x50000000;
+        const ulong teams = 0x60000000, slots = 0x70000000;
+        var c = memory.Map(club, 0x300);
+        TestWorld.Set64(c, 0, module + profile.Club!.ClubVtableRva);
+        TestWorld.Set64(c, 0x18, teams);
+        TestWorld.Set64(c, 0x20, teams + 8);
+        TestWorld.Set64(c, 0x28, teams + 8);
+        TestWorld.Set64(memory.Map(teams, 8), 0, team);
+        var t = memory.Map(team, 0x100);
+        TestWorld.Set64(t, 0, module + profile.Team!.VtableRva);
+        TestWorld.Set64(t, 0x30, club);
+        foreach (var at in new[] { 0x38, 0x40, 0x48 }) TestWorld.Set64(t, at, slots);
+        var p = memory.Map(player, 0x700);
+        TestWorld.Set64(p, 0, module + profile.PlayerVtableRvas[0]);
+        TestWorld.Set64(p, playingTeam, team);
+        BitConverter.GetBytes(1234567).CopyTo(p, id);
+        var entry = new PlayerRepository(memory, profile, module).Reload(player)!;
+        var directory = ClubDirectory.FromPlayers(memory, [entry], profile, module);
+        Assert.Equal(team, Assert.Single(directory).FirstTeam!.Address);
+        var reader = new SquadReader(memory, profile, module);
+        Assert.Empty(reader.Read(team));
+        Assert.Equal(1234567, Assert.Single(reader.Read(team, [entry, entry])).Id);
+        TestWorld.Set64(p, playingTeam, 0);
+        Assert.Empty(reader.Read(team, [entry]));
+        TestWorld.Set64(p, playingTeam, team);
+        BitConverter.GetBytes(7654321).CopyTo(p, id);
+        Assert.Empty(reader.Read(team, [entry]));
+    }
+
     [Fact]
     public void Reads_two_clubs_and_their_squads_from_game_pass_players()
     {

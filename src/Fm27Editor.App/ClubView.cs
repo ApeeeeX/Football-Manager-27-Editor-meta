@@ -196,7 +196,6 @@ public sealed partial class MainWindow : IClubPanels
 
     ListBox IClubPanels.SectionRail => clubSectionList;
     IReadOnlyList<ClubEntry>? IClubPanels.CachedClubs => clubCache;
-    IReadOnlyList<PlayerRecord> IClubPanels.ShownPlayers => rows.OfType<PlayerRecord>().ToArray();
 
     void IClubPanels.ClubsLoaded(IReadOnlyList<ClubEntry> clubs, IReadOnlyList<PlayerRecord>? freshPlayers, DateOnly? gameDate)
     {
@@ -215,6 +214,9 @@ public sealed partial class MainWindow : IClubPanels
 
     void IClubPanels.Reconnected()
     {
+        squadClubAddress = 0;
+        selectedSquadTeamIndex = 0;
+        selectedSquadRow = null;
         youthIntakeDrafts.Clear();
         selectedKitTab.Clear();
         kitDrafts.Clear();
@@ -262,6 +264,13 @@ public sealed partial class MainWindow : IClubPanels
             return 0;
         }
         clubSaveInScalar = false;
+        if (draft.PlanExpiry is { } expiry)
+        {
+            var session = backend.Session;
+            new ClubProjects(session.Memory, session.Profile, session.ModuleBase).ExpireStadiumPlan(club, expiry.Plan, expiry.Today);
+            draft.PlanExpiry = null;
+            count++;
+        }
         count += SaveSquadRules(backend.Session, club);
         if (kitDrafts.TryGetValue(club.Address, out var pending) && pending.Count > 0)
         {
@@ -430,7 +439,7 @@ public sealed partial class MainWindow : IClubPanels
         if (affiliationChanges > 0) dirty.Add(ClubSection.Affiliations);
         if (kitChanges > 0 || draft.IsChanged(ClubField.AllowLicensedKits)) dirty.Add(ClubSection.Kits);
         if (clubFamiliarityDrafts.ContainsKey(club.Address)) dirty.Add(ClubSection.Relationships);
-        if (allowanceChanges > 0 || allowanceInvalid > 0) dirty.Add(ClubSection.Information);
+        if (draft.PlanExpiry is not null || allowanceChanges > 0 || allowanceInvalid > 0) dirty.Add(ClubSection.Information);
         if (squadRuleChanges > 0) dirty.Add(ClubSection.Squads);
 
         if (!dirty.SetEquals(clubDirtySections))
@@ -662,7 +671,8 @@ public sealed partial class MainWindow : IClubPanels
                     ordered.Add((BuildClubStaffAllowancesCard(club, allowanceSnapshot), 7));
                 ordered.Add((BuildBoardRequestsCard(session, club.Address), 3));
             }
-            // Club projects (BuildClubProjectsCard) stay hidden on every platform until a new ground can be finished from Planning.
+            if (profile.Club?.Projects?.StadiumPlanExpiry is not null && profile.Stadium is not null)
+                ordered.Add((BuildStadiumExpiryCard(backend.Session, club, draft), 2));
             if (backend.Session.Profile.Competition?.Fixtures is not null && club.FirstTeam is not null)
                 ordered.Add((BuildClubSwapPreviewCard(backend.Session, club), 2));
             AddGroup("Facilities");

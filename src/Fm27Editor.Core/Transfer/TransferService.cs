@@ -81,7 +81,7 @@ public sealed class TransferService(IProcessMemory memory, OffsetProfile profile
             ulong holder = BitConverter.ToUInt64(holderBytes);
             if (holder != 0)
             {
-                var loan = LoanTransferSafety.Capture(memory, profile, moduleBase, player, contract.Address, contractTeam, to.Address);
+                var loan = LoanTransferSafety.Capture(memory, profile, moduleBase, player, contract.Address, contractTeam, to.Address, allowReserveSquad: true);
                 if (loan.BorrowingTeam != fromTeam) throw new StaleObjectException("The playing team changed while planning");
                 guards.AddRange(loan.Guards);
                 var destination = LoanTransferSafety.GuardSquad(memory, profile, moduleBase, guards, to.Address, "destination");
@@ -129,7 +129,7 @@ public sealed class TransferService(IProcessMemory memory, OffsetProfile profile
         }
         else
         {
-            var items = memory.Read(tBegin, (int)(tEnd - tBegin));
+            byte[] items = tBegin == tEnd ? [] : memory.Read(tBegin, (int)(tEnd - tBegin));
             newSquad = [.. Enumerable.Range(0, items.Length / 8).Select(i => BitConverter.ToUInt64(items, i * 8)), player.Address];
         }
         return new TransferPlan(player, seller, buyer, fromTeam, to, fee, wage, writes, newSquad) { Guards = guards };

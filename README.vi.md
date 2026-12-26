@@ -6,9 +6,9 @@
 
 [English](README.md) | Tiếng Việt
 
-Editor chỉnh save trực tiếp khi game đang chạy dành cho **Football Manager 27** và **Football Manager Touch** trên **Windows (Steam và Xbox / Game Pass)** và **macOS chip Apple (Steam và Touch)**. App đọc và ghi trực tiếp bộ nhớ tiến trình game (`fm.exe` / `game_plugin.dll` trên Windows; `Football Manager 27` hoặc `Football Manager Touch` / `game_plugin` trên macOS thông qua helper nhỏ cài một lần ở lần kết nối đầu) mà không sửa file cài đặt trên đĩa.
+Editor chỉnh save trực tiếp khi game đang chạy dành cho **Football Manager 27** và **Football Manager Touch** trên **Windows (Steam và Xbox / Game Pass)** và **macOS chip Apple (Steam và Touch)**. App đọc và ghi trực tiếp bộ nhớ tiến trình game (`fm.exe` / `game_plugin.dll` trên Windows; `Football Manager 27` hoặc `Football Manager Touch` / `game_plugin` trên macOS qua plugin hoặc helper) mà không sửa file cài đặt trên đĩa.
 
-Chỉ dùng cho save chơi một mình, offline. Không dùng khi chơi online hay save chung. Hãy sao lưu save trước khi sửa; thay đổi vào RAM ngay lập tức và game sẽ vẽ lại màn hình sau khi bạn bấm **Continue**.
+Chỉ dùng cho save chơi một mình, offline. Không dùng khi chơi online hay save chung. Hãy sao lưu trước khi sửa. Bấm **Save** trong editor để ghi thay đổi vào bộ nhớ, rồi bấm **Continue** trong FM để cập nhật màn hình.
 
 ## Cơ chế hoạt động
 
@@ -24,10 +24,10 @@ Mỗi bản game chính thức đều được kiểm trên game thật, đối 
 
 | Nền tảng | Phiên bản | Bản build hỗ trợ | Ghi chú |
 |---|---|---|---|
-| **Windows 10/11 (x64)** | **Steam** | **`27.1.0+2505117`**, `27.0.1+2503222`, `27.0.1+2494687`, `27.0.0+2493426`, `27.0.0+2486695` | Đọc/ghi đầy đủ, hỗ trợ cầu thủ kiêm nhân sự, hook x64 |
-| **Windows 10/11 (x64)** | **Xbox / Game Pass** | **`27.1.0+2505117`**, `27.0.1+2494687`, `27.0.0+2493426` | Tính năng tương đương Steam, hỗ trợ cầu thủ kiêm nhân sự |
-| **macOS 13+ (Apple silicon)** | **FM27 Steam** | **`27.1.0+2505117`**, `27.0.1+2503222` | NativeAOT `.dmg`, hook ARM64, đã qua crash-gate Continue + Load Game |
-| **macOS 13+ (Apple silicon)** | **FM27 Touch** | **`27.1.0+2505719`**, `27.0.1+2503222`, `27.0.0+2492889` *(thử nghiệm)* | NativeAOT `.dmg`, `27.1.0`/`27.0.1` đã qua crash-gate Continue + Load Game (Touch không có danh sách trọng tài) |
+| **Windows 10/11 (x64)** | **Steam** | **`27.2.1+2536568`**, `27.1.1+2511875`, `27.1.0+2505117`, `27.0.1+2503222`, `27.0.1+2494687`, `27.0.0+2493426`, `27.0.0+2486695` | Đọc/ghi đầy đủ, hỗ trợ cầu thủ kiêm nhân sự, hook x64 |
+| **Windows 10/11 (x64)** | **Xbox / Game Pass** | **`27.2.1+2536568`**, `27.1.1+2511875`, `27.1.0+2505117`, `27.0.1+2494687`, `27.0.0+2493426` | Tính năng tương đương Steam, hỗ trợ cầu thủ kiêm nhân sự |
+| **macOS 13+ (Apple silicon)** | **FM27 Steam** | **`27.2.1+2536568`**, `27.1.1+2511875`, `27.1.0+2505117`, `27.0.1+2503222` | NativeAOT `.dmg`, hook ARM64, đã qua crash-gate Continue + Load Game |
+| **macOS 13+ (Apple silicon)** | **FM27 Touch** | **`27.2.1+2536568`**, `27.1.0+2505719`, `27.0.1+2503222`, `27.0.0+2492889` *(thử nghiệm)* | NativeAOT `.dmg`, `27.2.1`, `27.1.0`, `27.0.1` đã qua crash-gate Continue + Load Game (Touch không có danh sách trọng tài) |
 
 Bản build mới hơn cần profile offset riêng; xem [Khi game có patch](#khi-game-có-patch).
 
@@ -41,10 +41,17 @@ Tải ở [Releases](../../releases/latest):
 | **`Fm27Editor-mac-arm64.dmg`** | **macOS (chip Apple)** | App editor desktop, dùng chung cho FM27 Steam và FM27 Touch |
 | `Fm27Editor.Tools.exe` | Windows (x64) | Bộ công cụ dòng lệnh (`players`, `set`, `verify`, `newbuild`, `verify-build`) |
 
-Mở FM27 hoặc FM27 Touch và nạp save trước khi mở editor:
+Cài editor theo hệ điều hành của bạn.
 
 - **Windows:** chạy thẳng `Fm27Editor.exe` (không đòi quyền admin).
-- **macOS:** mở file `.dmg` và kéo **FM27 Editor** vào `/Applications`. Do bản Mac chỉ ký ad-hoc chưa qua Apple notarisation, lần đầu mở sẽ bị chặn: vào **System Settings → Privacy & Security → Open Anyway** (macOS 13–14: chuột phải vào app → **Open**). Lần đầu gắn vào game, hệ thống hỏi mật khẩu một lần để cài `Fm27EditorHelper`.
+- **macOS:** mở file `.dmg` và kéo **FM27 Editor** vào `/Applications`. Do bản Mac chỉ ký ad-hoc chưa qua Apple notarisation, lần đầu mở sẽ bị chặn: vào **System Settings → Privacy & Security → Open Anyway** (macOS 13–14: chuột phải vào app → **Open**). macOS có thể hỏi mật khẩu quản trị viên để cài hoặc cập nhật `Fm27EditorHelper`.
+- **Steam trên Mac bật SIP** — Mở editor và làm theo hướng dẫn **Set up** nếu được yêu cầu. Nếu đã cài plugin, mở editor mới trước rồi khởi động lại FM qua Steam để nạp plugin mới. Bạn có thể giữ SIP bật.
+
+Nạp save trong FM rồi chọn **Load Game** trong editor.
+
+### Xử lý kế hoạch xây sân bị kẹt
+
+Sao lưu save. Vào **Clubs → Information** và chọn **Expire stadium plan** nếu có một kế hoạch đủ điều kiện. Bấm **Save** trong editor rồi **Continue** trong FM. Kế hoạch hết hạn vào ngày tiếp theo trong game. Sân hiện tại và sức chứa vẫn giữ nguyên.
 
 ### Tính toàn vẹn bản build và quyền hệ thống
 

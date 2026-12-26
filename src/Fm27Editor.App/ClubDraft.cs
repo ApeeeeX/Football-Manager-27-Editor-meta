@@ -148,9 +148,10 @@ public sealed class ClubDraft(ulong clubAddress)
     readonly HashSet<ClubFieldTarget> invalidInputs = [];
 
     public ulong ClubAddress { get; } = clubAddress;
-    public int Count => changes.Count;
+    public (StadiumPlan Plan, DateOnly Today)? PlanExpiry { get; set; }
+    public int Count => changes.Count + (PlanExpiry is null ? 0 : 1);
     public int InvalidCount => invalidInputs.Count;
-    public bool CanSave => changes.Count > 0 && invalidInputs.Count == 0;
+    public bool CanSave => Count > 0 && invalidInputs.Count == 0;
 
     public void AbsorbSnapshot(
         ulong clubRoot,

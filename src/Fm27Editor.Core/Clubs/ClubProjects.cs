@@ -71,7 +71,10 @@ public sealed record ClubProjectOffsets(uint ManagerRoot, uint ManagerVtable, Cl
 /// expansion (0 when the build has no stadium change table or the expansion has none).</summary>
 public sealed record ClubProject(ClubProjectKind Kind, ulong Address, ulong DateAddress, uint RawDate, DateOnly ScheduledDate,
     ulong ChangeDateAddress = 0, uint ChangeRawDate = 0, ulong MoveRow = 0, uint MoveRawDate = 0);
-public sealed record StadiumPlan(DateOnly? ExpiryDate, DateOnly? ReviewDate = null);
+public sealed record StadiumPlan(DateOnly? ExpiryDate, DateOnly? ReviewDate = null, ulong DateAddress = 0, uint Raw = 0)
+{
+    public bool CanExpire(DateOnly today) => DateAddress != 0 && ExpiryDate > today.AddDays(1);
+}
 public sealed record ClubProjectOverview(DateOnly Today, IReadOnlyList<ClubProject> Scheduled, StadiumPlan? Planning,
     DateOnly? AnnouncedExpansionDate = null);
 
@@ -101,14 +104,22 @@ public sealed class ClubProjects(IProcessMemory memory, OffsetProfile profile, u
         var (expansionDate, reviewDate) = layout.BoardRequests is { } requests
             ? new ClubListReader(source, profile, moduleBase).ReadStadiumBoardRequests(club.Address, requests, today)
             : (null, null);
-        if (reviewDate is not null) planning = new(planning?.ExpiryDate, reviewDate);
+        if (reviewDate is not null) planning = planning is null ? new(null, reviewDate) : planning with { ReviewDate = reviewDate };
         if (scheduled.Any(project => project.Kind == ClubProjectKind.StadiumExpansion)) expansionDate = null;
         return new(today, scheduled, planning, expansionDate);
+    }
+
+    public (StadiumPlan Plan, DateOnly Today)? ReadPlanExpiry(ClubEntry club)
+    {
+        var (layout, manager) = ReadManager(memory, club);
+        var plan = ReadStadiumPlan(memory, club, layout, manager);
+        return plan?.ExpiryDate is null ? null : (plan, ReadToday(memory));
     }
 
     static StadiumPlan? ReadStadiumPlan(IProcessMemory source, ClubEntry club, ClubProjectOffsets layout, ulong manager)
     {
         if (layout.StadiumPlans is not { } vector) return null;
+        StadiumPlan? found = null;
         var pointers = ReadQueuePointers(source, manager, vector);
         for (int i = 0; i < pointers.Length; i += 8)
         {
@@ -118,9 +129,32 @@ public sealed class ClubProjects(IProcessMemory memory, OffsetProfile profile, u
             uint raw = BitConverter.ToUInt32(source.Read(row + (ulong)dateField, 4));
             // FM clears a closed plan to 1 Jan 1900 before removing its queue entry.
             if ((raw & 0xFFFF01FFu) == InactiveStadiumPlanDate) continue;
-            return new(DecodeDate(raw));
+            if (found is not null) return new(null); // Cannot safely pick between multiple plans.
+            found = new(DecodeDate(raw), DateAddress: row + (ulong)dateField, Raw: raw);
         }
-        return null;
+        return found;
+    }
+
+    public void ExpireStadiumPlan(ClubEntry club, StadiumPlan plan, DateOnly today)
+    {
+        MemoryWriteBatch.Run(memory, staged =>
+        {
+            ValidatePlan(staged, club, plan, today, plan.Raw);
+            if (!staged.TryWrite(plan.DateAddress, BitConverter.GetBytes(WithDate(plan.Raw, today.AddDays(1)))))
+                throw new MemoryAccessException("Could not set the stadium plan expiry");
+        });
+    }
+
+    public void ValidateExpiryUndo(IProcessMemory source, ClubEntry club, StadiumPlan plan, DateOnly today) =>
+        ValidatePlan(source, club, plan, today, WithDate(plan.Raw, today.AddDays(1)));
+
+    void ValidatePlan(IProcessMemory source, ClubEntry club, StadiumPlan plan, DateOnly today, uint expected)
+    {
+        var (layout, manager) = ReadManager(source, club);
+        var current = ReadStadiumPlan(source, club, layout, manager);
+        if (ReadToday(source) != today || !plan.CanExpire(today) || DecodeDate(plan.Raw) != plan.ExpiryDate ||
+            current?.DateAddress != plan.DateAddress || current.Raw != expected)
+            throw new StaleObjectException("The stadium plan or game date changed since review");
     }
 
     public void BringForward(ClubEntry club, ClubProject project, DateOnly today) => BringForward(club, [project], today);

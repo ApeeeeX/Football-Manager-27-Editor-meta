@@ -607,9 +607,11 @@ public sealed class GameSession : IDisposable
         Contracts.MakeExpire(player, ReadGameDate() ?? throw new InvalidOperationException("The in-game date could not be read"));
 
     /// <summary>Players of a team (from <see cref="LoadClubs"/> → <c>ClubEntry.Teams</c>) in squad order, freshly read.</summary>
-    public IReadOnlyList<PlayerRecord> ReadSquad(ulong teamAddress)
+    public IReadOnlyList<PlayerRecord> ReadSquad(ulong teamAddress) => ReadSquad(teamAddress, null);
+
+    public IReadOnlyList<PlayerRecord> ReadSquad(ulong teamAddress, IReadOnlyList<PlayerRecord>? candidates)
     {
-        var squad = new Clubs.SquadReader(_memory, Profile, Game.ModuleBase).Read(teamAddress);
+        var squad = new Clubs.SquadReader(_memory, Profile, Game.ModuleBase).Read(teamAddress, candidates);
         // Ages need the in-game date, which a fresh read does not carry (lane D found the Age column empty).
         if (ReadGameDate() is { } today)
             foreach (var p in squad) p.GameDate = today;

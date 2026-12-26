@@ -20,6 +20,7 @@ namespace Fm27Editor.App;
 public sealed partial class MainWindow
 {
     int selectedSquadTeamIndex;
+    ulong squadClubAddress;
     SquadPlayerRow? selectedSquadRow;
     readonly Dictionary<ulong, SquadRulesDraft> squadRuleDrafts = [];
 
@@ -55,8 +56,12 @@ public sealed partial class MainWindow
             return true;
         }
 
-        if (selectedSquadTeamIndex >= orderedTeams.Count)
+        if (squadClubAddress != club.Address || selectedSquadTeamIndex >= orderedTeams.Count)
+        {
+            squadClubAddress = club.Address;
             selectedSquadTeamIndex = 0;
+            selectedSquadRow = null;
+        }
 
         // Team options use the app's own tab strip (same language as the module row), not bespoke pills.
         var teamPages = new List<(string Title, Control Content)>();
@@ -70,19 +75,20 @@ public sealed partial class MainWindow
         });
         teamBar.Margin = new Thickness(0, 0, 0, 10);
         clubEditorPanel.Children.Add(teamBar);
-        if (BuildSquadRules(backend.Session, club) is { } rules)
+        var session = backend.Session;
+        if (BuildSquadRules(session, club) is { } rules)
             clubEditorPanel.Children.Add(rules);
 
         var curTeam = orderedTeams[selectedSquadTeamIndex];
-        var allLoadedPlayers = rows.OfType<PlayerRecord>().ToList();
+        var allLoadedPlayers = backend.Data?.Players ?? rows.OfType<PlayerRecord>().ToList();
         Func<IReadOnlyList<PlayerRecord>> getSquad = () =>
-            SquadAdapter.ReadSquad(backend.Session, curTeam.Address, allLoadedPlayers);
+            SquadAdapter.ReadSquad(session, curTeam.Address, allLoadedPlayers);
 
         Action? refreshSquad = null;
 
         // Golden Generation is offered on the first team and works on every other team of the club (reserves, U21, U18...).
         Func<IReadOnlyList<PlayerRecord>>? youthPlayers = selectedSquadTeamIndex == 0 && orderedTeams.Count > 1
-            ? () => orderedTeams.Skip(1).SelectMany(t => SquadAdapter.ReadSquad(backend.Session, t.Address, allLoadedPlayers)).DistinctBy(p => p.Address).ToList()
+            ? () => orderedTeams.Skip(1).SelectMany(t => SquadAdapter.ReadSquad(session, t.Address, allLoadedPlayers)).DistinctBy(p => p.Address).ToList()
             : null;
         var layoutGrid = BuildSquadGridAndActions(getSquad, isNation: false, out refreshSquad, youthPlayers, club.Address);
         clubEditorPanel.Children.Add(new Border { Margin = new Thickness(8, 0, 0, 0), Child = layoutGrid });
@@ -162,25 +168,37 @@ public sealed partial class MainWindow
         Func<IReadOnlyList<PlayerRecord>>? youthPlayers = null,
         ulong? squadClub = null)
     {
+        var session = backend.Session;
+        var data = backend.Data;
+        bool CurrentSave() => !backend.SaveChanged && ReferenceEquals(data, backend.Data) &&
+            backend.State.Status == ConnectionStatus.Connected && ReferenceEquals(session, backend.Session);
         IReadOnlyList<PlayerRecord> currentSquadPlayers = [];
 
         List<SquadPlayerRow> BuildRows(IReadOnlyList<PlayerRecord> players)
         {
-            var playerFields = players.ToDictionary(
-                p => p.Address,
-                p => SquadAdapter.ReadAllPlayerFields(backend.Session, p));
-
-            DateOnly? gameDate = backend.Session.ReadGameDate();
+            DateOnly? gameDate = session.ReadGameDate();
             var list = new List<SquadPlayerRow>(players.Count);
             foreach (var p in players)
             {
-                var fields = playerFields.GetValueOrDefault(p.Address);
+                try { list.Add(BuildRow(p)); }
+                catch (Exception ex) when (ex is Core.Memory.MemoryAccessException or StaleObjectException)
+                {
+                    // One unreadable detail must not hide all teammates.
+                    list.Add(new SquadPlayerRow(p, null, "?", SquadFormatters.FormatPositions(p),
+                        null, null, "—", UserMessage.For(ex)));
+                }
+            }
+            return list;
+
+            SquadPlayerRow BuildRow(PlayerRecord p)
+            {
+                var fields = SquadAdapter.ReadAllPlayerFields(session, p);
                 long? cond = fields?.TryGetValue(PlayerField.Condition, out long c) == true ? c : null;
                 long? price = fields?.TryGetValue(PlayerField.AskingPrice, out long pr) == true ? pr : null;
 
-                var injuries = backend.Session.ReadInjuries(p);
-                var bans = backend.Session.ReadBans(p);
-                var unhappy = gameDate is { } today ? backend.Session.ReadUnhappiness(p).Where(m => m.IsActive(today)).ToList() : [];
+                var injuries = session.ReadInjuries(p);
+                var bans = session.ReadBans(p);
+                var unhappy = gameDate is { } today ? session.ReadUnhappiness(p).Where(m => m.IsActive(today)).ToList() : [];
                 bool isInjured = injuries.Count > 0;
                 bool isBanned = bans.Count > 0;
                 bool isFrozen = backend.Freezer?.Players.Any(fp => fp.Id == p.Id) == true;
@@ -201,10 +219,9 @@ public sealed partial class MainWindow
                 string infTip = string.Join("; ", tips);
 
                 string pos = SquadFormatters.FormatPositions(p);
-                int? squadNum = SquadAdapter.ReadSquadNumber(backend.Session, p);
-                list.Add(new SquadPlayerRow(p, squadNum, inf, pos, cond, price, "—", infTip));
+                int? squadNum = SquadAdapter.ReadSquadNumber(session, p);
+                return new SquadPlayerRow(p, squadNum, inf, pos, cond, price, "—", infTip);
             }
-            return list;
         }
 
         List<SquadPlayerRow> squadRows = [];
@@ -323,14 +340,14 @@ public sealed partial class MainWindow
             {
                 var loaded = await Task.Run(() =>
                 {
-                    var players = getSquadPlayers();
+                    var players = getSquadPlayers().DistinctBy(p => p.Address).ToArray();
                     return (Players: players, Rows: BuildRows(players));
                 });
-                if (version != squadLoadVersion) return;
+                if (version != squadLoadVersion || !CurrentSave()) return;
                 currentSquadPlayers = loaded.Players;
                 SetRows(loaded.Rows, prevSelected);
             }
-            catch (Exception ex) { if (version == squadLoadVersion) status.Text = UserMessage.For(ex); }
+            catch (Exception ex) { if (version == squadLoadVersion && CurrentSave()) status.Text = UserMessage.For(ex); }
         }
         void RefreshSquadLocal() => LoadSquadRows(keepSelection: true);
         refreshSquad = RefreshSquadLocal;

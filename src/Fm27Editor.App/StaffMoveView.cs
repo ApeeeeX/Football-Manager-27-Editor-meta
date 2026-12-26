@@ -2,7 +2,6 @@
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
-using Avalonia.Threading;
 using Fm27Editor.Core.Clubs;
 using Fm27Editor.Core.Players;
 using Fm27Editor.Core.Staff;
@@ -82,7 +81,7 @@ public sealed partial class MainWindow
             try
             {
                 var from = all.FirstOrDefault(c => c.Address == staff.Club?.Address)
-                    ?? throw new InvalidOperationException(Loc.S("The current club can't be found; reload the save"));
+                    ?? service.ResolveEmployer(staff);
                 byte? newJob = roleBox.SelectedItem is RoleOption r && r.Code != staff.JobCode ? r.Code : null;
                 int? newWage = currentWage is { } w && wageBox.Value is { } v && (int)v != w ? (int)v : null;
                 plan = service.Plan(staff, from, option.Club, session.ReadGameDate(), newJob, newWage);
@@ -147,18 +146,7 @@ public sealed partial class MainWindow
         if (staff.Club is null) { wageBox.IsEnabled = true; wageBox.Value = null; }
         if (clubCache is null)
         {
-            _ = Task.Run(() => session.LoadClubs(session.Players.LoadAll())).ContinueWith(task => Dispatcher.UIThread.Post(() =>
-            {
-                if (backend.State.Status != ConnectionStatus.Connected || !ReferenceEquals(backend.Session, session)) return;
-                if (task.IsFaulted)
-                {
-                    error.Text = UserMessage.For(task.Exception!.GetBaseException());
-                    error.IsVisible = true;
-                    return;
-                }
-                clubCache = all = task.Result;
-                Filter();
-            }));
+            _ = LoadMoveClubs(pickClub, error, clubs => { all = clubs; Filter(); });
         }
         else Filter();
 
