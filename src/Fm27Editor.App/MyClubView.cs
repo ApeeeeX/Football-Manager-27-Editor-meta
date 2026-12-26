@@ -87,8 +87,8 @@ internal sealed class MyClubCompositionView
     readonly WrapPanel toolsPanel = new() { Orientation = Orientation.Horizontal, ItemSpacing = 8, LineSpacing = 5, Margin = new Thickness(12, 8) };
     readonly StackPanel formationControlsPanel = new() { Spacing = 8, Margin = new Thickness(8, 2, 12, 8) };
     readonly Grid squadHeader = new() { ColumnDefinitions = new ColumnDefinitions("Auto,Auto,Auto,*,Auto"), ColumnSpacing = 8, Margin = new Thickness(8, 0, 12, 8) };
-    readonly Grid pitchAndBench = new() { ColumnDefinitions = new ColumnDefinitions("Auto,Auto"), ColumnSpacing = 8 };
-    readonly DockPanel substitutePanel = new() { Width = 210, Margin = new Thickness(0), LastChildFill = true };
+    readonly Grid pitchAndBench = new() { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8 };
+    readonly DockPanel substitutePanel = new() { Width = 230, Margin = new Thickness(0), LastChildFill = true };
     readonly TextBox formationName = new() { Watermark = "Formation name…", Width = 150 };
     readonly List<Control> pitchMarkers = [];
     readonly List<Control> positionSpots = [];
@@ -118,13 +118,11 @@ internal sealed class MyClubCompositionView
     bool draggedMarkerMoved;
     bool draggedFormationSpotMoved;
     Point formationPressPoint;
-    MyClubRosterRow? pressedRosterRow;
-    Point? pressPoint;
-    int? pressedSubstituteSlot;
-    Point? substitutePressPoint;
+    PlayerRecord? pointerDragPlayer;
+    Point pointerDragStart;
+    bool pointerDragMoved;
     bool updatingPickers;
     bool showPositionTargets;
-    bool rosterDragActive;
     bool buildingFormation = true;
     bool updatingFormationPicker;
     string? selectedPresetName;
@@ -203,20 +201,8 @@ internal sealed class MyClubCompositionView
         {
             BorderBrush = UiKit.BorderSubtle, BorderThickness = new Thickness(1),
             HorizontalAlignment = HorizontalAlignment.Stretch,
+            VerticalAlignment = VerticalAlignment.Stretch,
             Child = pitchViewbox,
-        };
-        pitchHost.SizeChanged += (_, e) =>
-        {
-            double width = Math.Min(e.NewSize.Width, e.NewSize.Height * PitchWidth / PitchHeight);
-            pitchViewbox.Width = width;
-            pitchViewbox.Height = width * PitchHeight / PitchWidth;
-        };
-        pitchAndBench.SizeChanged += (_, e) =>
-        {
-            double benchWidth = buildingFormation ? 0 : substitutePanel.Width + pitchAndBench.ColumnSpacing;
-            double width = Math.Min(e.NewSize.Height * PitchWidth / PitchHeight, Math.Max(0, e.NewSize.Width - benchWidth));
-            pitchHost.Width = width;
-            pitchHost.Height = width * PitchHeight / PitchWidth;
         };
         Root = BuildRoot();
         ConfigureRoster();
@@ -297,7 +283,7 @@ internal sealed class MyClubCompositionView
         var pitchTitle = new TextBlock { Text = Loc.S("Team composition"), FontSize = 14, FontWeight = FontWeight.SemiBold, Foreground = UiKit.TextPrimary, VerticalAlignment = VerticalAlignment.Center };
         var pitchHeader = new StackPanel { Margin = new Thickness(0, 2, 0, 8) };
         pitchHeader.Children.Add(pitchTitle);
-        var leftPanel = new DockPanel { Margin = new Thickness(12, 0, 8, 12), LastChildFill = true };
+        var leftPanel = new DockPanel { MinWidth = 250, Margin = new Thickness(12, 0, 8, 12), LastChildFill = true };
         DockPanel.SetDock(pitchHeader, Dock.Top);
         leftPanel.Children.Add(pitchHeader);
         Grid.SetColumn(pitchHost, 0);
@@ -434,54 +420,46 @@ internal sealed class MyClubCompositionView
         roster.SelectionChanged += (_, _) => SelectPlayer((roster.SelectedItem as MyClubRosterRow)?.Player);
         roster.AddHandler(InputElement.PointerPressedEvent, (_, e) =>
         {
+            var visual = roster.InputHitTest(e.GetPosition(roster)) as Visual;
+            var row = visual as DataGridRow ?? visual?.FindAncestorOfType<DataGridRow>();
             if (e.GetCurrentPoint(roster).Properties.IsLeftButtonPressed
-                && e.Source is Visual visual
-                && visual.FindAncestorOfType<DataGridRow>() is { DataContext: MyClubRosterRow row })
+                && row?.DataContext is MyClubRosterRow item)
             {
-                SelectPlayer(row.Player);
-                ShowDragPreview(row.Player, e.GetPosition(dragSurface));
+                SelectPlayer(item.Player);
+                pointerDragPlayer = item.Player;
+                pointerDragStart = e.GetPosition(Root);
+                pointerDragMoved = false;
             }
         }, Avalonia.Interactivity.RoutingStrategies.Tunnel, handledEventsToo: true);
-
-        roster.AddHandler(InputElement.PointerPressedEvent, (object? _, PointerPressedEventArgs e) =>
+        Root.AddHandler(InputElement.PointerMovedEvent, (_, e) =>
         {
-            if (!e.GetCurrentPoint(roster).Properties.IsLeftButtonPressed) return;
-            if (e.Source is not Visual visual || visual.FindAncestorOfType<DataGridRow>() is not { DataContext: MyClubRosterRow row }) return;
-            pressedRosterRow = row;
-            pressPoint = e.GetPosition(roster);
-            roster.SelectedItem = row;
+            if (pointerDragPlayer is null || !e.GetCurrentPoint(Root).Properties.IsLeftButtonPressed) return;
+            var point = e.GetPosition(Root);
+            if (!pointerDragMoved && Math.Abs(point.X - pointerDragStart.X) + Math.Abs(point.Y - pointerDragStart.Y) >= 5)
+            {
+                pointerDragMoved = true;
+                e.Pointer.Capture(Root);
+            }
+            if (!pointerDragMoved) return;
+            ShowDragPreview(pointerDragPlayer, e.GetPosition(dragSurface));
+            e.Handled = true;
         }, Avalonia.Interactivity.RoutingStrategies.Tunnel, handledEventsToo: true);
-        roster.AddHandler(InputElement.PointerMovedEvent, async (object? _, PointerEventArgs e) =>
+        Root.AddHandler(InputElement.PointerReleasedEvent, (_, e) =>
         {
-            if (pressedRosterRow is not { } row || pressPoint is not { } start || !e.GetCurrentPoint(roster).Properties.IsLeftButtonPressed) return;
-            ShowDragPreview(row.Player, e.GetPosition(dragSurface));
-            Point now = e.GetPosition(roster);
-            if (Math.Abs(now.X - start.X) + Math.Abs(now.Y - start.Y) < 9) return;
-            pressedRosterRow = null;
-            pressPoint = null;
-            rosterDragActive = true;
-            var data = new DataTransfer();
-            var item = new DataTransferItem();
-            item.Set(PlayerDragFormat, row.Player.Address.ToString("X", Inv));
-            data.Add(item);
-            await DragDrop.DoDragDropAsync(e, data, DragDropEffects.Move);
-            rosterDragActive = false;
+            if (pointerDragPlayer is not { } player) return;
+            bool moved = pointerDragMoved;
+            pointerDragPlayer = null;
+            if (moved) e.Pointer.Capture(null);
             ClearDragPreview();
-            showPositionTargets = false;
-            RefreshPitch();
+            if (moved) FinishPlayerDrag(player, e);
+            if (moved) e.Handled = true;
         }, Avalonia.Interactivity.RoutingStrategies.Tunnel, handledEventsToo: true);
-        roster.AddHandler(InputElement.PointerReleasedEvent, (object? _, PointerReleasedEventArgs e) =>
+        Root.PointerCaptureLost += (_, e) =>
         {
-            pressedRosterRow = null;
-            pressPoint = null;
-            if (!rosterDragActive)
-            {
-                ClearDragPreview();
-                if (e.Source is Visual visual
-                    && visual.FindAncestorOfType<DataGridRow>() is { DataContext: MyClubRosterRow row })
-                    SelectPlayer(row.Player);
-            }
-        }, Avalonia.Interactivity.RoutingStrategies.Tunnel, handledEventsToo: true);
+            if (!ReferenceEquals(e.Source, Root)) return;
+            pointerDragPlayer = null;
+            ClearDragPreview();
+        };
         DragDrop.SetAllowDrop(Root, true);
         Root.AddHandler(DragDrop.DragOverEvent, (_, e) =>
         {
@@ -536,7 +514,11 @@ internal sealed class MyClubCompositionView
                 assignment.X = free.X;
                 assignment.Y = free.Y;
                 assignment.Position = free.Position;
-                if (moved) InvalidateSelectedPreset();
+                if (moved)
+                {
+                    InvalidateSelectedPreset();
+                    SaveCurrentComposition();
+                }
                 showPositionTargets = !draggedMarkerMoved;
                 RefreshPitch();
             }
@@ -761,10 +743,24 @@ internal sealed class MyClubCompositionView
         {
             if (existingSlot < 0)
             {
-                window.ShowMyClubMessage(Loc.S("That substitute slot is occupied. Remove its player first."));
-                return;
+                if (assignments.TryGetValue(player.Address, out var starter) && substitutes[targetSlot] is { } replacement)
+                {
+                    assignments.Remove(player.Address);
+                    assignments[replacement.Address] = new(replacement, starter.Position, starter.X, starter.Y);
+                    substitutes[targetSlot] = player;
+                    InvalidateSelectedPreset();
+                    selectedPlayer = null;
+                    showPositionTargets = false;
+                    RefreshBench();
+                    ApplyRosterFilter();
+                    SaveCurrentComposition();
+                    RefreshPitch();
+                    return;
+                }
+                // The replaced substitute becomes available in the squad list.
+                substitutes[targetSlot] = player;
             }
-            (substitutes[existingSlot], substitutes[targetSlot]) = (substitutes[targetSlot], substitutes[existingSlot]);
+            else (substitutes[existingSlot], substitutes[targetSlot]) = (substitutes[targetSlot], substitutes[existingSlot]);
         }
         else
         {
@@ -815,46 +811,23 @@ internal sealed class MyClubCompositionView
             }
             Grid.SetColumn(info, 2);
             row.Children.Add(info);
-            var slotBorder = new Border { BorderBrush = UiKit.BorderSubtle, BorderThickness = new Thickness(0, 0, 0, 1), Child = row, Padding = new Thickness(2) };
+            var slotBorder = new Border
+            {
+                Background = player is not null && selectedPlayer?.Address == player.Address ? UiKit.Brush("#7038DE") : Brushes.Transparent,
+                BorderBrush = UiKit.BorderSubtle, BorderThickness = new Thickness(0, 0, 0, 1), Child = row, Padding = new Thickness(2),
+            };
             DragDrop.SetAllowDrop(slotBorder, true);
             slotBorder.AddHandler(InputElement.PointerPressedEvent, (_, e) =>
             {
                 if (e.GetCurrentPoint(slotBorder).Properties.IsRightButtonPressed)
                 {
-                    if (substitutes[slot] is not null) RemoveFromBench(slot);
+                    RemoveFromBench(slot);
                     e.Handled = true;
                     return;
                 }
                 if (player is null || !e.GetCurrentPoint(slotBorder).Properties.IsLeftButtonPressed) return;
                 SelectPlayer(player);
-                pressedSubstituteSlot = slot;
-                substitutePressPoint = e.GetPosition(slotBorder);
-                ShowDragPreview(player, e.GetPosition(dragSurface));
-            }, Avalonia.Interactivity.RoutingStrategies.Tunnel, handledEventsToo: true);
-            slotBorder.AddHandler(InputElement.PointerMovedEvent, async (_, e) =>
-            {
-                if (pressedSubstituteSlot != slot || substitutePressPoint is not { } start
-                    || player is null || !e.GetCurrentPoint(slotBorder).Properties.IsLeftButtonPressed) return;
-                ShowDragPreview(player, e.GetPosition(dragSurface));
-                Point now = e.GetPosition(slotBorder);
-                if (Math.Abs(now.X - start.X) + Math.Abs(now.Y - start.Y) < 9) return;
-                pressedSubstituteSlot = null;
-                substitutePressPoint = null;
-                var data = new DataTransfer();
-                var item = new DataTransferItem();
-                item.Set(PlayerDragFormat, player.Address.ToString("X", Inv));
-                data.Add(item);
-                await DragDrop.DoDragDropAsync(e, data, DragDropEffects.Move);
-                ClearDragPreview();
-            }, Avalonia.Interactivity.RoutingStrategies.Tunnel, handledEventsToo: true);
-            slotBorder.AddHandler(InputElement.PointerReleasedEvent, (_, _) =>
-            {
-                if (pressedSubstituteSlot == slot)
-                {
-                    pressedSubstituteSlot = null;
-                    substitutePressPoint = null;
-                    ClearDragPreview();
-                }
+                BeginPlayerDrag(player, e);
             }, Avalonia.Interactivity.RoutingStrategies.Tunnel, handledEventsToo: true);
             slotBorder.AddHandler(DragDrop.DragOverEvent, (_, e) =>
                 e.DragEffects = e.DataTransfer.TryGetValue(PlayerDragFormat) is not null ? DragDropEffects.Move : DragDropEffects.None);
@@ -871,6 +844,9 @@ internal sealed class MyClubCompositionView
     void SelectPlayer(PlayerRecord? player)
     {
         selectedPlayer = player;
+        foreach (var control in substituteRows.Children.OfType<Border>().Select((border, index) => (border, index)))
+            control.border.Background = player is not null && substitutes[control.index]?.Address == player.Address
+                ? UiKit.Brush("#7038DE") : Brushes.Transparent;
         selectedFormationSlotIndex = null;
         showPositionTargets = player is not null;
         RefreshPitch();
@@ -890,17 +866,15 @@ internal sealed class MyClubCompositionView
         int benchSlot = Array.FindIndex(substitutes, p => p?.Address == player.Address);
         double dropX = (x ?? desired.X) * PitchWidth;
         double dropY = (y ?? desired.Y) * PitchHeight;
-        var displaced = benchSlot >= 0
-            ? assignments.Values
+        var displaced = assignments.Values.Where(a => a.Player.Address != player.Address)
                 .OrderBy(a => Math.Pow(a.X * PitchWidth - dropX, 2) + Math.Pow(a.Y * PitchHeight - dropY, 2))
                 .FirstOrDefault(a => Math.Abs(a.X * PitchWidth - dropX) <= MarkerWidth / 2 + 8
-                    && Math.Abs(a.Y * PitchHeight - dropY) <= MarkerHeight / 2 + 8)
-            : null;
+                    && Math.Abs(a.Y * PitchHeight - dropY) <= MarkerHeight / 2 + 8);
         if (displaced is not null)
         {
-            substitutes[benchSlot] = displaced.Player;
+            if (benchSlot >= 0) substitutes[benchSlot] = displaced.Player;
             assignments.Remove(displaced.Player.Address);
-            assignments[player.Address] = new(player, desired.Position, desired.X, desired.Y);
+            assignments[player.Address] = new(player, displaced.Position, displaced.X, displaced.Y);
             RefreshBench();
             selectedPlayer = player;
             showPositionTargets = false;
@@ -992,14 +966,15 @@ internal sealed class MyClubCompositionView
                     return;
                 }
                 if (!e.GetCurrentPoint(marker).Properties.IsLeftButtonPressed) return;
-                selectedPlayer = item.Player;
-                showPositionTargets = true;
-                AddPositionSpots();
-                UpdateOccupiedPositionHighlights();
-                draggedMarkerMoved = false;
-                draggedMarker = marker;
-                e.Pointer.Capture(marker);
-                e.Handled = true;
+                if (selectedPlayer is { } incoming && incoming.Address != item.Player.Address
+                    && !assignments.ContainsKey(incoming.Address))
+                {
+                    Place(incoming, item.X, item.Y, item.Position);
+                    e.Handled = true;
+                    return;
+                }
+                SelectPlayer(item.Player);
+                BeginPlayerDrag(item.Player, e);
             };
             Canvas.SetLeft(marker, item.X * PitchWidth - MarkerWidth / 2);
             Canvas.SetTop(marker, item.Y * PitchHeight - MarkerHeight / 2);
@@ -1370,6 +1345,80 @@ internal sealed class MyClubCompositionView
         RefreshPresets();
     }
 
+    void BeginPlayerDrag(PlayerRecord player, PointerPressedEventArgs e)
+    {
+        pointerDragPlayer = player;
+        pointerDragStart = e.GetPosition(Root);
+        pointerDragMoved = false;
+        ShowDragPreview(player, e.GetPosition(dragSurface));
+        e.Pointer.Capture(Root);
+        e.Handled = true;
+    }
+
+    void FinishPlayerDrag(PlayerRecord player, PointerEventArgs e)
+    {
+        static bool Inside(Control control, PointerEventArgs args)
+        {
+            var point = args.GetPosition(control);
+            return control.IsVisible && point.X >= 0 && point.Y >= 0
+                && point.X < control.Bounds.Width && point.Y < control.Bounds.Height;
+        }
+        if (!buildingFormation && Inside(pitch, e))
+        {
+            var point = e.GetPosition(pitch);
+            if (assignments.TryGetValue(player.Address, out var assignment) && assignment.Marker is { } marker)
+            {
+                draggedMarkerMoved = false;
+                MoveMarker(marker, point);
+                if (draggedMarkerMoved)
+                {
+                    InvalidateSelectedPreset();
+                    SaveCurrentComposition();
+                }
+                RefreshPitch();
+            }
+            else Place(player, point.X / PitchWidth, point.Y / PitchHeight, null);
+            return;
+        }
+        if (!buildingFormation && Inside(substituteDropZone, e))
+        {
+            int slot = substituteRows.Children.Select((control, index) => (control, index))
+                .Where(pair => Inside(pair.control, e)).Select(pair => pair.index).DefaultIfEmpty(-1).First();
+            AddToBench(player, slot);
+            return;
+        }
+        if (Inside(roster, e))
+        {
+            int slot = Array.FindIndex(substitutes, p => p?.Address == player.Address);
+            if (slot >= 0)
+            {
+                var hit = roster.InputHitTest(e.GetPosition(roster)) as Visual;
+                var row = hit as DataGridRow ?? hit?.FindAncestorOfType<DataGridRow>();
+                if (row?.DataContext is MyClubRosterRow target)
+                {
+                    substitutes[slot] = target.Player;
+                    InvalidateSelectedPreset();
+                    selectedPlayer = null;
+                    showPositionTargets = false;
+                    RefreshBench();
+                    ApplyRosterFilter();
+                    RefreshPitch();
+                    SaveCurrentComposition();
+                }
+                else RemoveFromBench(slot);
+            }
+            else if (assignments.Remove(player.Address))
+            {
+                InvalidateSelectedPreset();
+                selectedPlayer = null;
+                showPositionTargets = false;
+                ApplyRosterFilter();
+                RefreshPitch();
+                SaveCurrentComposition();
+            }
+        }
+    }
+
     void ClearDragPreview()
     {
         if (dragPreview is null) return;
@@ -1438,11 +1487,24 @@ internal sealed class MyClubCompositionView
         var assignment = assignments.Values.FirstOrDefault(a => ReferenceEquals(a.Marker, marker));
         if (assignment is null) return;
         var slot = NearestPitchSlot(point.X / PitchWidth, point.Y / PitchHeight);
-        var free = FindFreeCoordinates(slot.X, slot.Y, assignment.Player.Address, slot.Position);
-        if (Math.Abs(assignment.X - free.X) > .001 || Math.Abs(assignment.Y - free.Y) > .001) draggedMarkerMoved = true;
-        assignment.X = free.X;
-        assignment.Y = free.Y;
-        assignment.Position = free.Position;
+        if (Math.Abs(assignment.X - slot.X) < .001 && Math.Abs(assignment.Y - slot.Y) < .001) return;
+        var occupant = assignments.Values.FirstOrDefault(a => a != assignment
+            && Math.Abs(a.X - slot.X) < .001 && Math.Abs(a.Y - slot.Y) < .001);
+        if (occupant is not null)
+        {
+            occupant.X = assignment.X;
+            occupant.Y = assignment.Y;
+            occupant.Position = assignment.Position;
+            if (occupant.Marker is { } otherMarker)
+            {
+                Canvas.SetLeft(otherMarker, occupant.X * PitchWidth - MarkerWidth / 2);
+                Canvas.SetTop(otherMarker, occupant.Y * PitchHeight - MarkerHeight / 2);
+            }
+        }
+        draggedMarkerMoved = true;
+        assignment.X = slot.X;
+        assignment.Y = slot.Y;
+        assignment.Position = slot.Position;
         Canvas.SetLeft(marker, assignment.X * PitchWidth - MarkerWidth / 2);
         Canvas.SetTop(marker, assignment.Y * PitchHeight - MarkerHeight / 2);
     }
