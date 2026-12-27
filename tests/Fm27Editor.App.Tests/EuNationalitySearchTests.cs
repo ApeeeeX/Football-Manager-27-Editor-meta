@@ -6,17 +6,17 @@ namespace Fm27Editor.App.Tests;
 public sealed class EuNationalitySearchTests
 {
     [Theory]
-    [InlineData("France", true)]
-    [InlineData("Ireland", true)]
-    [InlineData("Czech Republic", true)]
-    [InlineData("Portugal", true)]
-    [InlineData("England", false)]
-    [InlineData("United Kingdom", false)]
-    [InlineData("Norway", false)]
-    [InlineData("Switzerland", false)]
-    [InlineData(null, false)]
-    public void RecognizesEuMemberCountries(string? country, bool expected) =>
-        Assert.Equal(expected, EuNationalities.Contains(country));
+    [InlineData("France", ForeignQuotaStatus.Exempt)]
+    [InlineData("Ireland", ForeignQuotaStatus.Exempt)]
+    [InlineData("Czech Republic", ForeignQuotaStatus.Exempt)]
+    [InlineData("Portugal", ForeignQuotaStatus.Exempt)]
+    [InlineData("England", ForeignQuotaStatus.Unknown)]
+    [InlineData("United Kingdom", ForeignQuotaStatus.Unknown)]
+    [InlineData("Norway", ForeignQuotaStatus.Exempt)]
+    [InlineData("Switzerland", ForeignQuotaStatus.Exempt)]
+    [InlineData(null, ForeignQuotaStatus.Unknown)]
+    public void RecognizesQuotaExemptions(string? country, ForeignQuotaStatus expected) =>
+        Assert.Equal(expected, ForeignRegistrationQuota.Classify(16, [country], complete: true));
 
     [Fact]
     public void FilterIsOffByDefault()
@@ -30,6 +30,8 @@ public sealed class EuNationalitySearchTests
         };
         var module = new PlayersModule();
         Assert.True(module.MatchesFilter(player, new PlayerFilter()));
-        Assert.False(module.MatchesFilter(player, new PlayerFilter { EuNationalsOnly = true }));
+        Assert.False(new PlayerFilter().ForeignQuotaOnly);
+        // The general filter defers quota classification to the dedicated search cache.
+        Assert.True(module.MatchesFilter(player, new PlayerFilter { ForeignQuotaOnly = true }));
     }
 }

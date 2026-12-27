@@ -461,7 +461,7 @@ public sealed partial class MainWindow : Window
                 activePosMinRating = Math.Clamp(preset.PositionMinRating, 1, 20);
                 activeMatchAnyPosition = preset.MatchAnyPosition;
                 activeExcludeLoanedPlayers = preset.ExcludeLoanedPlayers;
-                activeForeignQuotaOnly = preset.ForeignQuotaOnly;
+                activeForeignQuotaOnly = false;
                 activeAttrThresholds.Clear();
                 activeAttrThresholds.AddRange(preset.AttributeThresholds);
                 SelectSortByFirstAttributeIfNeeded();
@@ -619,7 +619,7 @@ public sealed partial class MainWindow : Window
             activePosMinRating = dialog.ResultPositionMinRating;
             activeMatchAnyPosition = dialog.ResultMatchAnyPosition;
             activeExcludeLoanedPlayers = dialog.ResultExcludeLoanedPlayers;
-            activeForeignQuotaOnly = dialog.ResultForeignQuotaOnly;
+            activeForeignQuotaOnly = false;
             activeAttrThresholds.Clear();
             activeAttrThresholds.AddRange(dialog.ResultThresholds);
             activeRelationships.Clear();

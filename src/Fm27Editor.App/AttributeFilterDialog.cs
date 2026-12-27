@@ -82,7 +82,6 @@ public sealed partial class AttributeFilterDialog : Window
     readonly Dictionary<PlayerAttribute, (int Min, int Max)> staged = [];
     readonly HashSet<PlayerPosition> stagedPositions = [];
     readonly CheckBox excludeLoaned = new() { Content = Loc.S("Exclude loaned players") };
-    readonly CheckBox foreignQuota = new() { Content = Loc.S("Counts toward foreign-player quota") };
     readonly bool isFmLike;
     readonly ComboBox positionMatchMode = new() { MinWidth = 160 };
     readonly Dictionary<PlayerPosition, int> positionRatings = [];
@@ -230,7 +229,7 @@ public sealed partial class AttributeFilterDialog : Window
     public int ResultPositionMinRating => Math.Clamp((int)(posMinRatingInput.Value ?? 15), 1, 20);
     public bool ResultMatchAnyPosition => positionMatchMode.SelectedIndex == 0;
     public bool? ResultExcludeLoanedPlayers => excludeLoaned.IsChecked;
-    public bool ResultForeignQuotaOnly => foreignQuota.IsChecked == true;
+    public bool ResultForeignQuotaOnly => false;
     public int? ResultMinAge => ParseOptInt(minAgeBox.Text);
     public int? ResultMaxAge => ParseOptInt(maxAgeBox.Text);
     public int? ResultMinCa => ParseOptInt(minCaBox.Text);
@@ -398,7 +397,6 @@ public sealed partial class AttributeFilterDialog : Window
         isFmLike = fmLike;
         excludeLoaned.IsChecked = initialFilter.ExcludeLoanedPlayers ?? (fmLike ? true : null);
         excludeLoaned.IsThreeState = !fmLike;
-        foreignQuota.IsChecked = initialFilter.ForeignQuotaOnly;
         this.showMca = showMca;
         if (showMca) rangeInputs["MCA"] = (minMcaBox, maxMcaBox);
         this.initialScope = initialScope;
@@ -797,7 +795,6 @@ public sealed partial class AttributeFilterDialog : Window
                 posMinRatingInput.Value = Math.Clamp(chosen.PositionMinRating, 1, 20);
                 positionMatchMode.SelectedIndex = chosen.MatchAnyPosition ? 0 : 1;
                 excludeLoaned.IsChecked = chosen.ExcludeLoanedPlayers ?? (isFmLike ? true : null);
-                foreignQuota.IsChecked = chosen.ForeignQuotaOnly;
                 contractTypeCombo.SelectedIndex = Math.Max(0, Array.FindIndex(ContractTypeOptions, o => o.Value == chosen.ContractType));
                 playingTimeCombo.SelectedIndex = Math.Max(0, Array.IndexOf(PlayingTimeValues, chosen.AgreedPlayingTime));
                 contractStatusCombo.SelectedIndex = Math.Max(0, Array.FindIndex(ContractStatusOptions, o => o.Value == chosen.ContractStatus));
@@ -1112,6 +1109,8 @@ public sealed partial class AttributeFilterDialog : Window
             posRow.Children.Add(btn);
         }
 
+        if (!omitAge)
+        {
         var ratingStack = new StackPanel
         {
             Orientation = Orientation.Horizontal,
@@ -1122,6 +1121,7 @@ public sealed partial class AttributeFilterDialog : Window
         ratingStack.Children.Add(MutedLabel("Rating >="));
         ratingStack.Children.Add(posMinRatingInput);
         posRow.Children.Add(ratingStack);
+        }
 
         // Position filters are edited individually in the Positions tab.
 
@@ -1849,7 +1849,6 @@ public sealed partial class AttributeFilterDialog : Window
             posMinRatingInput.Value = 15;
             positionMatchMode.SelectedIndex = 0;
             excludeLoaned.IsChecked = isFmLike ? true : null;
-            foreignQuota.IsChecked = false;
             updatingControls = false;
 
             stagedPositions.Clear();

@@ -313,7 +313,6 @@ public sealed class PlayersModule : IEditorModule
 
     public bool MatchesFilter(PlayerRecord p, PlayerFilter filter)
     {
-        if (filter.ForeignQuotaOnly && !EuNationalities.Contains(p.Nationality?.Name ?? p.Nationality?.ShortName)) return false;
         if (filter.ExcludeLoanedPlayers == true && filter.TeamClubs is { } clubs
             && p.PlayingTeamAddress is > 0 && p.ContractTeamAddress is > 0
             && clubs.TryGetValue(p.PlayingTeamAddress.Value, out var playingClub)

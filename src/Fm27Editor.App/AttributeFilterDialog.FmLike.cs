@@ -85,8 +85,6 @@ public sealed partial class AttributeFilterDialog
         var contract = new StackPanel { Spacing = 5 };
         contract.Children.Add(Field("Contract status", contractStatusCombo));
         contract.Children.Add(excludeLoaned);
-        contract.Children.Add(foreignQuota);
-        foreignQuota.IsCheckedChanged += (_, _) => { if (!updatingControls) UpdateSummary(); };
         excludeLoaned.IsCheckedChanged += (_, _) => { if (!updatingControls) UpdateSummary(); };
         if (LegacyScoutingAvailability.Enabled)
         {
@@ -103,6 +101,25 @@ public sealed partial class AttributeFilterDialog
             Spacing = 3,
             Children = { new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { SectionLabel("Position"), fmPositionSummary } }, pitch },
         };
+        var positionRating = posMinRatingInput;
+        ToolTip.SetTip(positionRating, Loc.S("Minimum position rating"));
+        positionRating.ValueChanged += (_, e) =>
+        {
+            if (updatingControls || e.NewValue is not { } value) return;
+            int min = Math.Clamp((int)value, 1, 20);
+            foreach (var pos in stagedPositions)
+            {
+                int max = positionRanges.TryGetValue(pos, out var range) ? Math.Max(min, range.Max) : 20;
+                positionRanges[pos] = (min, max);
+                positionRatings[pos] = min;
+            }
+            UpdateSummary();
+        };
+        positionField.Children.Add(new StackPanel
+        {
+            Orientation = Orientation.Horizontal, Spacing = 6,
+            Children = { SectionLabel("Minimum position rating"), positionRating },
+        });
         var header = new StackPanel
         {
             Orientation = Orientation.Horizontal, Spacing = 18, Margin = new Thickness(4, 6, 4, 10),
@@ -279,29 +296,11 @@ public sealed partial class AttributeFilterDialog
         {
             var mode = new ComboBox { ItemsSource = new[] { Loc.S("Any position (OR)"), Loc.S("All positions (AND)") }, SelectedIndex = positionMatchMode.SelectedIndex, MinWidth = 150 };
             mode.SelectionChanged += (_, _) => positionMatchMode.SelectedIndex = mode.SelectedIndex;
-            var rating = new NumericUpDown
-            {
-                Minimum = 1, Maximum = 20, Value = ResultPositionMinRating, Width = 60,
-                ShowButtonSpinner = false, HorizontalContentAlignment = HorizontalAlignment.Right,
-            };
-            ToolTip.SetTip(rating, Loc.S("Minimum position rating"));
-            rating.ValueChanged += (_, e) =>
-            {
-                if (e.NewValue is not { } value) return;
-                int min = Math.Clamp((int)value, 1, 20);
-                posMinRatingInput.Value = min;
-                foreach (var pos in stagedPositions)
-                {
-                    int max = positionRanges.TryGetValue(pos, out var range) ? Math.Max(min, range.Max) : 20;
-                    positionRanges[pos] = (min, max);
-                    positionRatings[pos] = min;
-                }
-            };
             string positions = string.Join(", ", stagedPositions.OrderBy(p => p).Select(PositionLabels.Short));
             AddRow("Position", positions, () => EditFmCondition(1), () =>
             {
                 stagedPositions.Clear(); positionRanges.Clear(); positionRatings.Clear(); SyncPositionButtons(); UpdateSummary();
-            }, mode, rating);
+            }, mode);
         }
         foreach (var (attribute, range) in staged.OrderBy(entry => entry.Key))
         {
