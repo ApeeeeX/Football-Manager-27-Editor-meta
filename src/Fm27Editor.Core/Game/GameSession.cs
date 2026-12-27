@@ -178,7 +178,7 @@ public sealed class GameSession : IDisposable
             try
             {
                 foreach (var competition in new Competitions.CompetitionRepository(_memory, Profile, ModuleBase).LoadAll(() => Players.LoadAll()))
-                    map.TryAdd(competition.Index, new CompetitionInfo(competition.Address, competition.DisplayName, competition.ShortName));
+                    map.TryAdd(competition.Index, new CompetitionInfo(competition.Address, competition.DisplayName, competition.ShortName, competition.Id));
             }
             catch (Exception) { }
             return _competitionList = map;

@@ -153,10 +153,10 @@ public sealed class PlayerReader(IProcessMemory memory, OffsetProfile profile)
         if (address == 0) return null;
         if (_competitions.TryGetValue(address, out var cached)) return cached;
         CompetitionInfo? competition = null;
-        int size = Math.Max(CompetitionReadSize, Math.Max(comp.Name, comp.ShortName) + 8);
+        int size = Math.Max(CompetitionReadSize, Math.Max(Math.Max(comp.Name, comp.ShortName) + 8, (comp.Id ?? 0) + 4));
         var b = new byte[size];
         if (memory.TryRead(address, b) && BitConverter.ToUInt64(b) == ModuleBase + comp.VtableRva)
-            competition = new CompetitionInfo(address, StringAt(BitConverter.ToUInt64(b, comp.Name)), StringAt(BitConverter.ToUInt64(b, comp.ShortName)));
+            competition = new CompetitionInfo(address, StringAt(BitConverter.ToUInt64(b, comp.Name)), StringAt(BitConverter.ToUInt64(b, comp.ShortName)), comp.Id is { } id ? BitConverter.ToInt32(b, id) : null);
         _competitions[address] = competition;
         return competition;
     }

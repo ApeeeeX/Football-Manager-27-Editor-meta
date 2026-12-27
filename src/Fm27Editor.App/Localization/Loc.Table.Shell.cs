@@ -120,6 +120,7 @@ public static partial class Loc
         m["Ball-Playing Defender"] = "Trung vệ chơi chân";
         m["Sweeper Keeper"] = "Thủ môn quét";
         m["Asking Price"] = "Giá yêu cầu";
+        m["Sort: Asking Price"] = "Sắp xếp: Giá yêu cầu";
         m["Sort: CA"] = "Sắp xếp: NLHT";
         m["Sort: PA"] = "Sắp xếp: TN";
         m["Sort: Age"] = "Sắp xếp: Tuổi";

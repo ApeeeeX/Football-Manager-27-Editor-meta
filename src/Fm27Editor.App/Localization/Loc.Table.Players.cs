@@ -4,6 +4,7 @@ public static partial class Loc
 {
     static partial void RegisterPlayers(Dictionary<string, string> m)
     {
+        m["EU nationals"] = "Công dân EU";
         // Search, Filters, Player Actions & Bulk UI
         m["Search player name or ID..."] = "Tìm tên hoặc ID cầu thủ...";
         m["Search player or ID…"] = "Tìm cầu thủ hoặc ID…";

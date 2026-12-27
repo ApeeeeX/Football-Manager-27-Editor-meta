@@ -727,6 +727,7 @@ internal sealed partial class MassEditWindow : Window
                     MaxPa = dialog.ResultMaxPa,
                     Positions = dialog.ResultPositions.ToArray(),
                     MatchAnyPosition = dialog.ResultMatchAnyPosition,
+                    ForeignQuotaOnly = dialog.ResultForeignQuotaOnly,
                     PositionThresholds = new Dictionary<PlayerPosition, int>(dialog.ResultPositionThresholds),
                     PositionRanges = new Dictionary<PlayerPosition, NumericRange>(dialog.ResultPositionRanges),
                     NumericRanges = new Dictionary<string, NumericRange>(dialog.ResultNumericRanges),
@@ -740,7 +741,9 @@ internal sealed partial class MassEditWindow : Window
                 var matched = await Task.Run(() =>
                 {
                     var module = new PlayersModule();
-                    IEnumerable<PlayerRecord> found = targets.Source.Where(p => module.MatchesFilter(p, filter));
+                    IEnumerable<PlayerRecord> found = targets.Source.Where(p => module.MatchesFilter(p, filter with { ForeignQuotaOnly = false }));
+                    if (filter.ForeignQuotaOnly)
+                        found = new ForeignQuotaSearchCache().Find(targets.Source, found, new PlayerStatusReader(backend.Session.Memory, backend.Session.Profile, backend.Session.ModuleBase), () => false);
                     if (criteria.Count > 0)
                         found = RelationFilter.Find(found, criteria, new PlayerStatusReader(backend.Session.Memory, backend.Session.Profile, backend.Session.ModuleBase));
                     return found.ToArray();

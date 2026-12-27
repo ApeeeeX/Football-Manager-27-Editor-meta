@@ -14,7 +14,7 @@ using Fm27Editor.Core.Staff;
 
 namespace Fm27Editor.App;
 
-public sealed class AttributeFilterDialog : Window
+public sealed partial class AttributeFilterDialog : Window
 {
     static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
     const string SelectPresetPlaceholder = "Select preset...";
@@ -81,6 +81,9 @@ public sealed class AttributeFilterDialog : Window
 
     readonly Dictionary<PlayerAttribute, (int Min, int Max)> staged = [];
     readonly HashSet<PlayerPosition> stagedPositions = [];
+    readonly CheckBox excludeLoaned = new() { Content = Loc.S("Exclude loaned players") };
+    readonly CheckBox foreignQuota = new() { Content = Loc.S("Counts toward foreign-player quota") };
+    readonly bool isFmLike;
     readonly ComboBox positionMatchMode = new() { MinWidth = 160 };
     readonly Dictionary<PlayerPosition, int> positionRatings = [];
     readonly Dictionary<PlayerPosition, (int Min, int Max)> positionRanges = [];
@@ -226,6 +229,8 @@ public sealed class AttributeFilterDialog : Window
     public ulong ResultPreferredMoves => preferredMoveChecks.Select((box, bit) => box.IsChecked == true ? 1UL << bit : 0UL).Aggregate(0UL, (a, b) => a | b);
     public int ResultPositionMinRating => Math.Clamp((int)(posMinRatingInput.Value ?? 15), 1, 20);
     public bool ResultMatchAnyPosition => positionMatchMode.SelectedIndex == 0;
+    public bool? ResultExcludeLoanedPlayers => excludeLoaned.IsChecked;
+    public bool ResultForeignQuotaOnly => foreignQuota.IsChecked == true;
     public int? ResultMinAge => ParseOptInt(minAgeBox.Text);
     public int? ResultMaxAge => ParseOptInt(maxAgeBox.Text);
     public int? ResultMinCa => ParseOptInt(minCaBox.Text);
@@ -386,9 +391,14 @@ public sealed class AttributeFilterDialog : Window
         NationLinks? nationLinks = null,
         NationAgreements? nationAgreements = null,
         NationSearchCriteria? initialNationCriteria = null,
-        bool showMca = false)
+        bool showMca = false,
+        bool fmLike = false)
     {
-        Title = Loc.S("Advanced Search");
+        Title = Loc.S(fmLike ? "FM like Search" : "Advanced Search");
+        isFmLike = fmLike;
+        excludeLoaned.IsChecked = initialFilter.ExcludeLoanedPlayers ?? (fmLike ? true : null);
+        excludeLoaned.IsThreeState = !fmLike;
+        foreignQuota.IsChecked = initialFilter.ForeignQuotaOnly;
         this.showMca = showMca;
         if (showMca) rangeInputs["MCA"] = (minMcaBox, maxMcaBox);
         this.initialScope = initialScope;
@@ -405,6 +415,11 @@ public sealed class AttributeFilterDialog : Window
         Width = 1080;
         Height = 760;
         CanResize = false;
+        if (fmLike)
+        {
+            CanResize = true;
+            WindowState = WindowState.Maximized;
+        }
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         Background = Brush("#0D0F17");
         Foreground = Brush("#F1F5F9");
@@ -534,6 +549,18 @@ public sealed class AttributeFilterDialog : Window
         var bottomBar = BuildBottomBar();
         DockPanel.SetDock(bottomBar, Dock.Bottom);
         root.Children.Add(bottomBar);
+
+        if (fmLike)
+        {
+            playerRoot = BuildFmLikePlayerSearch();
+            Content = root;
+            root.Children.Add(playerRoot);
+            RefreshPresetCombo(activePresetName);
+            SyncAllRowsFromStaged();
+            SyncPositionButtons();
+            UpdateSummary();
+            return;
+        }
 
         // Player scope: preset bar above the FMRTE-style left section list.
         var bodyStack = new StackPanel { Spacing = 10 };
@@ -769,6 +796,8 @@ public sealed class AttributeFilterDialog : Window
                 maxPaBox.Text = chosen.MaxPa?.ToString() ?? "";
                 posMinRatingInput.Value = Math.Clamp(chosen.PositionMinRating, 1, 20);
                 positionMatchMode.SelectedIndex = chosen.MatchAnyPosition ? 0 : 1;
+                excludeLoaned.IsChecked = chosen.ExcludeLoanedPlayers ?? (isFmLike ? true : null);
+                foreignQuota.IsChecked = chosen.ForeignQuotaOnly;
                 contractTypeCombo.SelectedIndex = Math.Max(0, Array.FindIndex(ContractTypeOptions, o => o.Value == chosen.ContractType));
                 playingTimeCombo.SelectedIndex = Math.Max(0, Array.IndexOf(PlayingTimeValues, chosen.AgreedPlayingTime));
                 contractStatusCombo.SelectedIndex = Math.Max(0, Array.FindIndex(ContractStatusOptions, o => o.Value == chosen.ContractStatus));
@@ -857,6 +886,8 @@ public sealed class AttributeFilterDialog : Window
                 ResultPositionMinRating)
             {
                 MatchAnyPosition = ResultMatchAnyPosition,
+                ExcludeLoanedPlayers = ResultExcludeLoanedPlayers,
+                ForeignQuotaOnly = ResultForeignQuotaOnly,
                 PositionThresholds = ResultPositionThresholds,
                 PositionRanges = ResultPositionRanges,
                 NumericRanges = ResultNumericRanges,
@@ -953,7 +984,7 @@ public sealed class AttributeFilterDialog : Window
         clubCombo.SelectedIndex = idx >= 0 ? idx : 0;
     }
 
-    Control BuildGeneralAndPositionsCard()
+    Control BuildGeneralAndPositionsCard(bool omitAge = false)
     {
         var stack = new StackPanel { Spacing = 10 };
 
@@ -993,22 +1024,31 @@ public sealed class AttributeFilterDialog : Window
         stack.Children.Add(geoGrid);
 
         // Keep the age range separate and use identical group columns so Min and Max align.
-        var ageRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
-        ageRow.Children.Add(RangeGroup("AGE", minAgeBox, maxAgeBox, 54));
-        stack.Children.Add(ageRow);
+        if (!omitAge)
+        {
+            var ageRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+            ageRow.Children.Add(RangeGroup("AGE", minAgeBox, maxAgeBox, 54));
+            stack.Children.Add(ageRow);
+        }
 
-        var abilityRangesRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 14, VerticalAlignment = VerticalAlignment.Center };
-        abilityRangesRow.Children.Add(RangeGroup("CA", minCaBox, maxCaBox));
-        if (showMca) abilityRangesRow.Children.Add(RangeGroup("MCA", minMcaBox, maxMcaBox));
-        abilityRangesRow.Children.Add(RangeGroup("PA", minPaBox, maxPaBox));
-        stack.Children.Add(abilityRangesRow);
+        if (!omitAge)
+        {
+            var abilityRangesRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 14, VerticalAlignment = VerticalAlignment.Center };
+            abilityRangesRow.Children.Add(RangeGroup("CA", minCaBox, maxCaBox));
+            if (showMca) abilityRangesRow.Children.Add(RangeGroup("MCA", minMcaBox, maxMcaBox));
+            abilityRangesRow.Children.Add(RangeGroup("PA", minPaBox, maxPaBox));
+            stack.Children.Add(abilityRangesRow);
+        }
 
-        var roleRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
-        roleRow.Children.Add(SectionLabel("ROLE"));
-        roleRow.Children.Add(roleFilterCombo);
-        roleRow.Children.Add(MutedLabel("Min %"));
-        roleRow.Children.Add(minRoleScoreBox);
-        if (LegacyScoutingAvailability.Enabled) stack.Children.Add(roleRow);
+        if (LegacyScoutingAvailability.Enabled && !omitAge)
+        {
+            var roleRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+            roleRow.Children.Add(SectionLabel("ROLE"));
+            roleRow.Children.Add(roleFilterCombo);
+            roleRow.Children.Add(MutedLabel("Min %"));
+            roleRow.Children.Add(minRoleScoreBox);
+            stack.Children.Add(roleRow);
+        }
 
         // Row 2: Positions
         var posRow = new WrapPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
@@ -1137,6 +1177,7 @@ public sealed class AttributeFilterDialog : Window
 
     void SyncPositionButtons()
     {
+        SyncFmPositionButtons();
         foreach (var (pos, btn) in positionButtons)
         {
             bool active = stagedPositions.Contains(pos);
@@ -1156,7 +1197,7 @@ public sealed class AttributeFilterDialog : Window
         updatingControls = false;
     }
 
-    Control BuildPositionBoard()
+    Control BuildPositionBoard(bool includeMatchMode = true)
     {
         const double width = 314, height = 428, dotSize = 26;
         var leftStack = new StackPanel { Spacing = 8, HorizontalAlignment = HorizontalAlignment.Left };
@@ -1580,11 +1621,13 @@ public sealed class AttributeFilterDialog : Window
         Grid.SetColumn(rightGrid, 1);
         outer.Children.Add(leftStack);
         outer.Children.Add(rightGrid);
-        return new StackPanel
+        var board = new StackPanel
         {
             Spacing = 8,
-            Children = { positionMatchMode, outer },
         };
+        if (includeMatchMode) board.Children.Add(positionMatchMode);
+        board.Children.Add(outer);
+        return board;
     }
 
     Control BuildAdditionalRanges()
@@ -1656,14 +1699,14 @@ public sealed class AttributeFilterDialog : Window
         return new ScrollViewer { HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = grid };
     }
 
-    Control BuildContractPage()
+    Control BuildContractPage(bool omitStatus = false)
     {
         var stack = new StackPanel { Spacing = 10, Margin = new Thickness(14, 10) };
         stack.Children.Add(RangeCard("Wages", "WAGES"));
         stack.Children.Add(RangeCard("Asking Price", "ASKING PRICE"));
         stack.Children.Add(ClauseCard("Release Clauses", ReleaseClauseRows));
         stack.Children.Add(ClauseCard("Wage Clauses", WageClauseRows));
-        stack.Children.Add(BuildContractChoicesCard());
+        stack.Children.Add(BuildContractChoicesCard(omitStatus));
         return new ScrollViewer { HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Content = stack };
     }
 
@@ -1708,7 +1751,7 @@ public sealed class AttributeFilterDialog : Window
         return UiKit.Card(title, body);
     }
 
-    Control BuildContractChoicesCard()
+    Control BuildContractChoicesCard(bool omitStatus = false)
     {
         var teamRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         teamRow.Children.Add(new TextBlock { Text = Loc.S("Team"), Width = 220, VerticalAlignment = VerticalAlignment.Center });
@@ -1725,7 +1768,7 @@ public sealed class AttributeFilterDialog : Window
         teamPickButton.Click += async (_, _) => await PickTeamClub();
 
         var contract = new StackPanel { Spacing = 6, Margin = new Thickness(12, 10) };
-        contract.Children.Add(LabeledCombo("Contract", contractStatusCombo));
+        if (!omitStatus) contract.Children.Add(LabeledCombo("Contract", contractStatusCombo));
         contract.Children.Add(LabeledCombo("Type", contractTypeCombo));
         contract.Children.Add(teamRow);
         contractTypeCombo.SelectionChanged += (_, _) => { if (!updatingControls) UpdateSummary(); };
@@ -1805,6 +1848,8 @@ public sealed class AttributeFilterDialog : Window
             minRoleScoreBox.Text = "";
             posMinRatingInput.Value = 15;
             positionMatchMode.SelectedIndex = 0;
+            excludeLoaned.IsChecked = isFmLike ? true : null;
+            foreignQuota.IsChecked = false;
             updatingControls = false;
 
             stagedPositions.Clear();
@@ -2135,8 +2180,11 @@ public sealed class AttributeFilterDialog : Window
 
     void UpdateSummary()
     {
+        RefreshFmConditions();
         if (scopeIndex > 0) { UpdateScopeSummary(); return; }
         var parts = new List<string>();
+        if (ResultExcludeLoanedPlayers == true) parts.Add(Loc.S("Exclude loaned players"));
+        if (ResultForeignQuotaOnly) parts.Add(Loc.S("Counts toward foreign-player quota"));
         if (ResultGender is { } activeGender) parts.Add(Loc.F("Gender: {0}", Loc.S(activeGender.ToString())));
         if (ResultNameQuery is not null) parts.Add(Loc.F("Name: {0}", ResultNameQuery));
         if (ResultDivision is not null) parts.Add(Loc.F("League: {0}", ResultDivision));

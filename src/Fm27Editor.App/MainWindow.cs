@@ -11,6 +11,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
+using Fm27Editor.Core.Clubs;
 using Fm27Editor.Core.History;
 using Fm27Editor.Core.Offsets;
 using Fm27Editor.Core.Players;
@@ -106,6 +107,11 @@ public sealed partial class MainWindow : Window
     ulong activePreferredMoves;
     int activePosMinRating = 15;
     bool activeMatchAnyPosition;
+    bool? activeExcludeLoanedPlayers;
+    bool activeForeignQuotaOnly;
+    readonly ForeignQuotaSearchCache foreignQuotaCache = new();
+    IReadOnlyList<ClubEntry>? loanClubSource;
+    IReadOnlyDictionary<ulong, ulong> loanTeamClubs = new Dictionary<ulong, ulong>();
     int? activeMinAge, activeMaxAge, activeMinCa, activeMaxCa, activeMinPa, activeMaxPa;
     string? activeDivision, activeClub, activeNationality;
     string? activeRoleCode;
@@ -358,6 +364,7 @@ public sealed partial class MainWindow : Window
         {
             new(PlayerSortKey.CurrentAbility, "Sort: CA", null, true),
             new(PlayerSortKey.PotentialAbility, "Sort: PA", null, true),
+            new(PlayerSortKey.AskingPrice, "Sort: Asking Price", null, true),
             // Suspended pending FM27 oracle calibration: RCA / role sort options.
             new(PlayerSortKey.Personality, "Sort: Personality", null, false),
             new(PlayerSortKey.Age, "Sort: Age", null, false),
@@ -386,6 +393,7 @@ public sealed partial class MainWindow : Window
         sortCombo.SelectionChanged += (_, _) =>
         {
             if (suppressFilterEvents) return;
+            grid.CollectionView?.SortDescriptions.Clear();
             if (sortCombo.SelectedItem is SortOption opt)
             {
                 sortDescending = opt.DefaultDescending;
@@ -395,6 +403,7 @@ public sealed partial class MainWindow : Window
         };
         sortDirButton.Click += (_, _) =>
         {
+            grid.CollectionView?.SortDescriptions.Clear();
             sortDescending = !sortDescending;
             sortDirButton.Content = sortDescending ? "↓" : "↑";
             Filter();
@@ -446,6 +455,8 @@ public sealed partial class MainWindow : Window
                 activePreferredMoves = preset.RequiredPreferredMoves;
                 activePosMinRating = Math.Clamp(preset.PositionMinRating, 1, 20);
                 activeMatchAnyPosition = preset.MatchAnyPosition;
+                activeExcludeLoanedPlayers = preset.ExcludeLoanedPlayers;
+                activeForeignQuotaOnly = preset.ForeignQuotaOnly;
                 activeAttrThresholds.Clear();
                 activeAttrThresholds.AddRange(preset.AttributeThresholds);
                 SelectSortByFirstAttributeIfNeeded();
@@ -499,6 +510,8 @@ public sealed partial class MainWindow : Window
         activePreferredMoves = 0;
         activePosMinRating = 15;
         activeMatchAnyPosition = false;
+        activeExcludeLoanedPlayers = null;
+        activeForeignQuotaOnly = false;
         activeAttrThresholds.Clear();
         activeRelationships.Clear();
         activeTeamClubAddress = null;
@@ -510,10 +523,10 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>Opens at most one at a time: a second click while it is loading or open does nothing.</summary>
-    async Task OpenAttributeFilterDialogAsync()
+    async Task OpenAttributeFilterDialogAsync(bool fmLike = false)
     {
         if (!openers.Add("OpenAttributeFilterDialogAsync")) return;
-        try { await OpenAttributeFilterDialogAsyncOnce(); }
+        try { await OpenAttributeFilterDialogAsyncOnce(fmLike); }
         finally { openers.Remove("OpenAttributeFilterDialogAsync"); }
     }
 
@@ -529,7 +542,7 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    async Task OpenAttributeFilterDialogAsyncOnce()
+    async Task OpenAttributeFilterDialogAsyncOnce(bool fmLike)
     {
         var current = BuildCurrentFilter();
         var players = rows.OfType<PlayerRecord>().ToArray();
@@ -557,7 +570,7 @@ public sealed partial class MainWindow : Window
             nationAccess: connected ? new Fm27Editor.Core.Nations.NationFieldAccess(backend.Session.Memory, backend.Session.Profile, backend.Session.ModuleBase) : null,
             nationLinks: connected ? backend.Session.NationLinks : null,
             nationAgreements: connected ? backend.Session.NationAgreements : null,
-            showMca: metaToggle.IsChecked == true);
+            showMca: metaToggle.IsChecked == true, fmLike: fmLike);
         await dialog.ShowDialog(this);
         savedPresets = dialog.UpdatedPresets;
         if (dialog.Saved && dialog.SelectedScope != "Player")
@@ -600,6 +613,8 @@ public sealed partial class MainWindow : Window
             activePreferredMoves = dialog.ResultPreferredMoves;
             activePosMinRating = dialog.ResultPositionMinRating;
             activeMatchAnyPosition = dialog.ResultMatchAnyPosition;
+            activeExcludeLoanedPlayers = dialog.ResultExcludeLoanedPlayers;
+            activeForeignQuotaOnly = dialog.ResultForeignQuotaOnly;
             activeAttrThresholds.Clear();
             activeAttrThresholds.AddRange(dialog.ResultThresholds);
             activeRelationships.Clear();
@@ -798,6 +813,8 @@ public sealed partial class MainWindow : Window
         }
         if (activePreferredMoves != 0) AddChip(Loc.S("Preferred Moves"), () => activePreferredMoves = 0);
 
+        if (activeForeignQuotaOnly) AddChip(Loc.S("Counts toward foreign-player quota"), () => activeForeignQuotaOnly = false);
+        if (activeExcludeLoanedPlayers == true) AddChip(Loc.S("Exclude loaned players"), () => activeExcludeLoanedPlayers = null);
         foreach (var pos in activePositions.ToArray())
         {
             var shortPos = PositionLabels.Short(pos);
@@ -1077,10 +1094,37 @@ public sealed partial class MainWindow : Window
             var col = new DataGridTextColumn
             {
                 Header = Loc.S(c.Title),
+                SortMemberPath = c.Binding,
                 Binding = c.Title == "Asking Price" ? new Binding(c.Binding) { StringFormat = "N0" } : new Binding(c.Binding),
                 Width = width,
                 MinWidth = minWidth,
             };
+            if (module is PlayersModule && c.Title == "Asking Price")
+            {
+                var priceHeader = new Button
+                {
+                    Content = Loc.S(c.Title),
+                    Padding = new Thickness(4, 0),
+                    Background = Avalonia.Media.Brushes.Transparent,
+                    BorderThickness = new Thickness(0),
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
+                };
+                priceHeader.Click += (_, _) =>
+                {
+                    var option = sortCombo.ItemsSource?.OfType<SortOption>().FirstOrDefault(o => o.Key == PlayerSortKey.AskingPrice);
+                    if (option is null) return;
+                    if (Equals(sortCombo.SelectedItem, option))
+                    {
+                        grid.CollectionView?.SortDescriptions.Clear();
+                        sortDescending = !sortDescending;
+                        sortDirButton.Content = sortDescending ? "↓" : "↑";
+                        Filter();
+                    }
+                    else sortCombo.SelectedItem = option;
+                };
+                col.Header = priceHeader;
+                col.CanUserSort = false;
+            }
             if (c.Title is "Age" or "CA" or "PA" or "Asking Price") col.CellStyleClasses.Add("numeric");
             grid.Columns.Add(col);
         }
@@ -1165,6 +1209,21 @@ public sealed partial class MainWindow : Window
         myClubView?.RefreshMetaPresentation();
     }
 
+    IReadOnlyDictionary<ulong, ulong> LoanTeamClubs()
+    {
+        if (!ReferenceEquals(loanClubSource, clubCache))
+        {
+            var map = new Dictionary<ulong, ulong>();
+            if (clubCache is not null)
+                foreach (var club in clubCache)
+                    foreach (var team in club.Teams)
+                        if (club.Address != 0 && team.Address != 0) map.TryAdd(team.Address, club.Address);
+            loanTeamClubs = map;
+            loanClubSource = clubCache;
+        }
+        return loanTeamClubs;
+    }
+
     PlayerFilter BuildCurrentFilter() => new()
     {
         NameQuery = search.Text,
@@ -1192,6 +1251,9 @@ public sealed partial class MainWindow : Window
             RequiredPreferredMoves = activePreferredMoves,
             PositionMinRating = activePosMinRating,
             MatchAnyPosition = activeMatchAnyPosition,
+            ExcludeLoanedPlayers = activeExcludeLoanedPlayers,
+            ForeignQuotaOnly = activeForeignQuotaOnly,
+            TeamClubs = activeExcludeLoanedPlayers == true ? LoanTeamClubs() : null,
             AttributeThresholds = activeAttrThresholds.ToArray(),
             RoleCode = activeRoleCode,
             MinRoleScore = activeMinRoleScore,
@@ -1215,7 +1277,7 @@ public sealed partial class MainWindow : Window
         activeMinAge is not null || activeMaxAge is not null || activeMinCa is not null || activeMaxCa is not null ||
         activeMinPa is not null || activeMaxPa is not null || activePositions.Count > 0 || activePositionRanges.Count > 0 ||
         activeRoleCode is not null || activeMinRoleScore is not null ||
-        activeNumericRanges.Count > 0 || activePreferredMoves != 0 || activeAttrThresholds.Count > 0 || activeRelationships.Count > 0;
+        activeForeignQuotaOnly || activeExcludeLoanedPlayers == true || activeNumericRanges.Count > 0 || activePreferredMoves != 0 || activeAttrThresholds.Count > 0 || activeRelationships.Count > 0;
 
     async Task FilterInternal(bool reportStatus, bool immediate = false)
     {
@@ -1236,11 +1298,24 @@ public sealed partial class MainWindow : Window
             try
             {
                 result = await latestPlayerSearch.RunAsync(
-                    ct => playerSearchIndex.Filter(currentRows, pm, filter, sort, ct), immediate ? TimeSpan.Zero : TimeSpan.FromMilliseconds(100));
+                    ct => playerSearchIndex.Filter(currentRows, pm, filter with { ForeignQuotaOnly = false }, sort, ct), immediate ? TimeSpan.Zero : TimeSpan.FromMilliseconds(100));
             }
             catch (Exception ex) { if (immediate) throw; status.Text = UserMessage.For(ex); return; }
             if (result is null || version != searchVersion || !ReferenceEquals(rows, currentRows) || !ReferenceEquals(module, currentModule))
             { if (immediate) throw new InvalidOperationException("The player filter changed while loading"); return; }
+            if (filter.ForeignQuotaOnly && result is not null)
+            {
+                try
+                {
+                    var candidates = result.OfType<PlayerRecord>().ToArray();
+                    var reader = new PlayerStatusReader(backend.Session.Memory, backend.Session.Profile, backend.Session.ModuleBase);
+                    result = (await Task.Run(() => foreignQuotaCache.Find(currentRows, candidates, reader, () => version != Volatile.Read(ref searchVersion)))).Cast<object>().ToArray();
+                    if (version != searchVersion || !ReferenceEquals(rows, currentRows) || !ReferenceEquals(module, currentModule))
+                    { if (immediate) throw new InvalidOperationException("The player filter changed while loading"); return; }
+                }
+                catch (OperationCanceledException) when (version != searchVersion) { return; }
+                catch (Exception ex) { if (immediate) throw; status.Text = UserMessage.For(ex); return; }
+            }
             if (result is not null && NeedsContractDetailSearch(filter))
             {
                 try

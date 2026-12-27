@@ -66,6 +66,9 @@ public sealed record PlayerFilter
     public ulong RequiredPreferredMoves { get; init; }
     public int PositionMinRating { get; init; } = 15;
     public bool MatchAnyPosition { get; init; }
+    public bool? ExcludeLoanedPlayers { get; init; }
+    public bool ForeignQuotaOnly { get; init; }
+    public IReadOnlyDictionary<ulong, ulong>? TeamClubs { get; init; }
     public IReadOnlyList<AttributeThreshold> AttributeThresholds { get; init; } = [];
     public string? RoleCode { get; init; }
     public double? MinRoleScore { get; init; }
@@ -86,7 +89,8 @@ public enum PlayerSortKey
     Club,
     Nationality,
     Division,
-    Attribute
+    Attribute,
+    AskingPrice
 }
 
 public sealed record PlayerSortSpec(
@@ -108,6 +112,8 @@ public sealed record FilterPreset(
     int PositionMinRating = 15)
 {
     public bool MatchAnyPosition { get; init; }
+    public bool? ExcludeLoanedPlayers { get; init; }
+    public bool ForeignQuotaOnly { get; init; }
     public IReadOnlyDictionary<PlayerPosition, int>? PositionThresholds { get; init; }
     public IReadOnlyDictionary<PlayerPosition, NumericRange>? PositionRanges { get; init; }
     public IReadOnlyDictionary<string, NumericRange>? NumericRanges { get; init; }
@@ -307,6 +313,12 @@ public sealed class PlayersModule : IEditorModule
 
     public bool MatchesFilter(PlayerRecord p, PlayerFilter filter)
     {
+        if (filter.ForeignQuotaOnly && !EuNationalities.Contains(p.Nationality?.Name ?? p.Nationality?.ShortName)) return false;
+        if (filter.ExcludeLoanedPlayers == true && filter.TeamClubs is { } clubs
+            && p.PlayingTeamAddress is > 0 && p.ContractTeamAddress is > 0
+            && clubs.TryGetValue(p.PlayingTeamAddress.Value, out var playingClub)
+            && clubs.TryGetValue(p.ContractTeamAddress.Value, out var contractClub)
+            && playingClub != contractClub) return false;
         if (filter.Gender is { } gender && p.Gender != gender)
             return false;
         if (filter.ExcludeWomenClubs && p.Club?.Gender == Fm27Editor.Core.Offsets.Gender.Women)
@@ -435,6 +447,9 @@ public sealed class PlayersModule : IEditorModule
         {
             PlayerSortKey.CurrentAbility => OrderNum(filtered, p => (int)p.CurrentAbility, sort.Descending),
             PlayerSortKey.PotentialAbility => OrderNum(filtered, p => (int)p.PotentialAbility, sort.Descending),
+            PlayerSortKey.AskingPrice => sort.Descending
+                ? filtered.OrderBy(p => p.DisplayAskingPrice is null ? 1 : 0).ThenByDescending(p => p.DisplayAskingPrice)
+                : filtered.OrderBy(p => p.DisplayAskingPrice is null ? 1 : 0).ThenBy(p => p.DisplayAskingPrice),
             PlayerSortKey.Rca => OrderNum(filtered, RcaCalculator.Calculate, sort.Descending),
             PlayerSortKey.BestRoleScore => sort.Descending
                 ? filtered.OrderByDescending(p => ScoutingMetrics.BestRole(p).Score)

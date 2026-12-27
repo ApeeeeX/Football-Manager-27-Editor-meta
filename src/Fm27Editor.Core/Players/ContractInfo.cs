@@ -12,7 +12,7 @@ public sealed record NationInfo(ulong Address, string? Name, string? ShortName, 
     public string DisplayName => Name ?? ShortName ?? "";
 }
 
-public sealed record CompetitionInfo(ulong Address, string? Name, string? ShortName)
+public sealed record CompetitionInfo(ulong Address, string? Name, string? ShortName, int? Id = null)
 {
     public string DisplayName => ShortName ?? Name ?? "";
 }
