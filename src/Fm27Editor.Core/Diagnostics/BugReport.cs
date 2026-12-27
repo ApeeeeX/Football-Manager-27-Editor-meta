@@ -18,6 +18,7 @@ public static class BugReport
         var time = now ?? DateTimeOffset.Now;
         Directory.CreateDirectory(folder);
         string path = Path.Combine(folder, $"Fm27Editor-bug-report-{time:yyyyMMdd-HHmmss}.zip");
+        if (File.Exists(path)) path = Path.Combine(folder, $"Fm27Editor-bug-report-{time:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}.zip");
         recorder.Log("report", "bug report created");
         var sessions = recorder.Sessions();
 
@@ -44,16 +45,56 @@ public static class BugReport
         using (var zip = ZipFile.Open(path, ZipArchiveMode.Create))
         {
             Add(zip, "report.txt", text.ToString());
+            var timeline = new StringBuilder();
             foreach (var s in sessions)
             {
-                try
+                var errors = new Dictionary<string, int>();
+                var recent = new Queue<string>();
+                int writes = 0, identical = 0;
+                var tail = FlightRecorder.TailPath(s.Path);
+                foreach (var file in new[] { s.Path, tail + ".previous", tail })
                 {
-                    using var source = new FileStream(s.Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-                    using var reader = new StreamReader(source);
-                    Add(zip, "logs/" + Path.GetFileName(s.Path), reader.ReadToEnd());
+                    if (!File.Exists(file)) continue;
+                    try
+                    {
+                        using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                        using var reader = new StreamReader(stream);
+                        string content = reader.ReadToEnd();
+                        Add(zip, "logs/" + Path.GetFileName(file), content);
+                        using var lines = new StringReader(content);
+                        while (lines.ReadLine() is { } line)
+                        {
+                            if (line.Length < 33) continue;
+                            var kind = line.Substring(24, 8).Trim();
+                            if (kind == "write")
+                            {
+                                writes++;
+                                var tokens = line[33..].Split(' ');
+                                if (tokens.Length >= 8 && tokens[5] == tokens[7] && !tokens[5].Contains('…')) identical++;
+                                continue;
+                            }
+                            if (kind == "error")
+                            {
+                                var message = line[33..].Split(" | ", 2)[0];
+                                errors[message] = errors.GetValueOrDefault(message) + 1;
+                                line = line[..33] + message;
+                            }
+                            if (kind == "start") timeline.AppendLine(line);
+                            else
+                            {
+                                recent.Enqueue(line);
+                                if (recent.Count > 200) recent.Dequeue();
+                            }
+                        }
+                    }
+                    catch (IOException) { timeline.AppendLine($"Unavailable: {Path.GetFileName(file)}"); }
                 }
-                catch (IOException) { }
+                timeline.AppendLine($"{Path.GetFileName(s.Path)} | {s.End} | logged writes={writes}, identical={identical}, error events={errors.Values.Sum()}");
+                foreach (var pair in errors.OrderByDescending(x => x.Value).Take(20)) timeline.AppendLine($"{pair.Value}x {pair.Key}");
+                foreach (var line in recent) timeline.AppendLine(line);
+                timeline.AppendLine();
             }
+            Add(zip, "timeline.txt", timeline.ToString());
         }
         return path;
     }

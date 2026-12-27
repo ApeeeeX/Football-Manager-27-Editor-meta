@@ -84,16 +84,19 @@ public sealed class PlayerDraft(PlayerRecord original)
         changes.Clear();
     }
 
-    public PlayerRecord Save(IEditService edits)
+    public PlayerRecord Save(IEditService edits, Action<PlayerPage>? extra = null)
     {
-        var latest = Original;
-        foreach (var (field, value) in changes.ToArray())
-        {
-            latest = edits.Apply(Original, field, value);
-            changes.Remove(field);
-        }
+        if (Count == 0 && extra is null) return Original;
+        var targets = new Dictionary<FieldDescriptor<PlayerRecord>, int>(changes);
+        if (Legend is not null)
+            foreach (var field in PlayerFields.All)
+                if (Value(field) != field.Read(Original)) targets.TryAdd(field, Value(field));
+        var latest = edits.ApplyPage(Original, targets, extra, Legend is null ? "Page save" : "Legend Players");
+        changes.Clear();
+        Legend = null;
         return latest;
     }
+
     public PlayerDraft Rebase(PlayerRecord fresh)
     {
         var rebased = new PlayerDraft(fresh);

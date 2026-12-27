@@ -38,9 +38,11 @@ internal sealed class MassEditReviewWindow : Window
     readonly ProgressBar progressBar = new() { Width = 160, Height = 6, VerticalAlignment = VerticalAlignment.Center, IsVisible = false };
     readonly Button cancelApply = new() { Content = Loc.S("Cancel"), MinWidth = 70, IsVisible = false };
     CancellationTokenSource? applyCts;
+    bool stopped;
+    string? waitingText;
 
     /// <param name="write">Applies the given plans in one history group, reloads their screens and returns how many values it wrote.</param>
-    public MassEditReviewWindow(IReadOnlyList<MassPlan> plans, Func<IReadOnlyList<MassPlan>, IProgress<(int Done, int Total)>?, CancellationToken, Task<int>> write)
+    public MassEditReviewWindow(IReadOnlyList<MassPlan> plans, Func<IReadOnlyList<MassPlan>, IProgress<(int Done, int Total)>?, CancellationToken, Task<int>> write, MainWindow? host = null)
     {
         this.write = write;
         Title = Loc.S("Review mass edit");
@@ -50,13 +52,16 @@ internal sealed class MassEditReviewWindow : Window
         foreach (var plan in plans) pages.Add(BuildPage(plan));
         foreach (var page in pages) tabBar.Children.Add(page.Tab);
         Select(pages.FirstOrDefault());
-        applyAll.Click += async (_, _) => await ApplyAsync(pages.ToList());
+        applyAll.Click += async (_, _) => await ApplyAsync(pages.Where(p => p.Plan.Selected > 0).ToList());
         var close = new Button { Content = Loc.S("Close"), MinWidth = 80 };
         close.Click += (_, _) => Close();
         cancelApply.Click += (_, _) => applyCts?.Cancel();
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { progressBar, cancelApply, close, applyAll } };
-        DockPanel.SetDock(buttons, Dock.Right);
-        var bottom = new DockPanel { Margin = new Thickness(12, 6, 12, 10), Children = { buttons, status } };
+        if (host != null) buttons.Children.Add(host.BuildBugButton(this, () => status.Text));
+        status.TextWrapping = TextWrapping.Wrap;
+        buttons.HorizontalAlignment = HorizontalAlignment.Right;
+        status.Margin = new Thickness(0, 0, 0, 4);
+        var bottom = new StackPanel { Margin = new Thickness(12, 6, 12, 10), Children = { status, buttons } };
         var root = new DockPanel { Background = UiKit.WindowBg };
         DockPanel.SetDock(bottom, Dock.Bottom);
         DockPanel.SetDock(tabBar, Dock.Top);
@@ -72,18 +77,31 @@ internal sealed class MassEditReviewWindow : Window
     {
         var noun = ScopeNoun(plan.Scope);
         var summary = new TextBlock { Text = plan.Summary(noun), VerticalAlignment = VerticalAlignment.Center, FontSize = 13 };
-        var confirm = new CheckBox { Content = Loc.F("I have checked this table ({0:N0} changes)", plan.Selected), IsVisible = plan.Selected > LargeChange };
+        var confirm = new CheckBox { Content = Loc.F("I have checked this table ({0:N0} changes)", plan.Selected), IsVisible = plan.Selected > LargeChange || (plan.Targets > LargeChange && plan.Rows.Any(r => r.Before.Length == 0 && r.CanApply)) };
         var apply = new Button { Content = Loc.F("Apply {0}", Loc.S(plan.Scope)), Classes = { "accent" } };
         var discard = new Button { Content = Loc.F("Discard {0}", Loc.S(plan.Scope)) };
         var grid = ToolGrid.Create();
         grid.ItemsSource = plan.Rows; grid.IsReadOnly = false; grid.CanUserSortColumns = false;
         grid.Columns.Add(new DataGridCheckBoxColumn { Header = "", Binding = new Binding(nameof(MassRow.Include)), Width = new DataGridLength(48) });
         grid.Columns.Add(ToolGrid.Text<MassRow>("Name", r => r.Name, 0, "Name", minWidth: 160));
-        grid.Columns.Add(ToolGrid.Text<MassRow>("Field", r => r.FieldDisplay, 180, "Field"));
-        grid.Columns.Add(ToolGrid.Text<MassRow>("Before", r => r.Before, 110, "Before"));
-        grid.Columns.Add(ToolGrid.Text<MassRow>("After", r => r.After, 160, "After"));
-        grid.Columns.Add(ToolGrid.Text<MassRow>("", r => r.Note, 220, ""));
-        var top = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12, Margin = new Thickness(12, 8), Children = { summary, confirm } };
+        grid.Columns.Add(ToolGrid.Text<MassRow>("Field", r => r.FieldDisplay, 148, "Field"));
+        grid.Columns.Add(ToolGrid.Text<MassRow>("Before", r => r.Before, 156, "Before"));
+        grid.Columns.Add(ToolGrid.Text<MassRow>("After", r => r.After, 156, "After"));
+        if (plan.Rows.Any(r => !r.CanApply || r.SharedBirth))
+            grid.Columns.Add(ToolGrid.Text<MassRow>("Reason", r => r.Note, 220, "Reason"));
+        grid.BeginningEdit += (_, e) =>
+        {
+            if (e.Row.DataContext is MassRow { CanApply: false }) e.Cancel = true;
+        };
+        var top = new StackPanel { Spacing = 4, Margin = new Thickness(12, 8), Children = { summary, confirm } };
+        int shared = plan.Rows.Count(r => r.SharedBirth);
+        if (shared > 0)
+            top.Children.Add(new TextBlock { Text = Loc.T($"{shared:N0} player-coach(s). Age changes in both profiles.",
+                $"{shared:N0} người kiêm cầu thủ và HLV. Tuổi sẽ đổi trên cả hai hồ sơ."), TextWrapping = TextWrapping.Wrap });
+        int refused = plan.Rows.Count(r => !r.CanApply);
+        if (refused > 0)
+            top.Children.Add(new TextBlock { Text = Loc.T($"{refused:N0} unavailable. First reason: ", $"{refused:N0} dòng không thể ghi. Lý do đầu tiên: ") + plan.Rows.First(r => !r.CanApply).Note,
+                Foreground = UiKit.Brush("#F59E0B"), TextWrapping = TextWrapping.Wrap });
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(12, 6), Children = { discard, apply } };
         DockPanel.SetDock(top, Dock.Top); DockPanel.SetDock(actions, Dock.Bottom);
         var body = new DockPanel { Children = { top, actions, grid } };
@@ -95,7 +113,12 @@ internal sealed class MassEditReviewWindow : Window
         } };
         page.Body.IsEnabled = applyCts is null;
         page.Tab.Click += (_, _) => Select(page);
-        grid.CellEditEnded += (_, _) => Refresh();
+        grid.CellEditEnded += (_, _) =>
+        {
+            if (confirm.IsVisible) confirm.IsChecked = false;
+            confirm.Content = Loc.F("I have checked this table ({0:N0} changes)", plan.Selected);
+            Refresh();
+        };
         confirm.IsCheckedChanged += (_, _) => Refresh();
         apply.Click += async (_, _) => await ApplyAsync([page]);
         discard.Click += (_, _) => Remove(page);
@@ -122,7 +145,7 @@ internal sealed class MassEditReviewWindow : Window
 
     void Visit() { if (Current is { } page) page.Visited = true; }
 
-    bool Ready(Page page) => applyCts is null && page.Visited && (!page.Confirm.IsVisible || page.Confirm.IsChecked == true) && page.Plan.Selected > 0;
+    bool Ready(Page page) => !stopped && applyCts is null && page.Visited && (!page.Confirm.IsVisible || page.Confirm.IsChecked == true) && page.Plan.Selected > 0;
 
     void Refresh()
     {
@@ -133,10 +156,11 @@ internal sealed class MassEditReviewWindow : Window
             page.Summary.Text = page.Plan.Summary(ScopeNoun(page.Plan.Scope));
             page.Apply.IsEnabled = Ready(page);
         }
-        applyAll.IsEnabled = pages.Count > 0 && pages.All(Ready);
+        applyAll.IsEnabled = pages.Any(p => p.Plan.Selected > 0) && pages.All(p => p.Visited && (p.Plan.Selected == 0 || Ready(p)));
         var waiting = pages.Count(p => !p.Visited);
-        if (pages.Count == 0) Close();
-        else if (waiting > 0) status.Text = Loc.F("{0} table(s) not opened yet", waiting);
+        if (pages.Count == 0 && applyCts is null) Close();
+        else if (status.Text == waitingText)
+            status.Text = waitingText = waiting > 0 ? Loc.F("{0} table(s) not opened yet", waiting) : null;
     }
 
     void Remove(Page page)
@@ -159,6 +183,7 @@ internal sealed class MassEditReviewWindow : Window
         cancelApply.IsVisible = true;
         var progress = new Progress<(int Done, int Total)>(p =>
         {
+            if (!ReferenceEquals(applyCts, cts)) return;
             progressBar.Maximum = Math.Max(1, p.Total);
             progressBar.Value = p.Done;
             status.Text = $"{p.Done:N0} / {p.Total:N0}";
@@ -169,24 +194,25 @@ internal sealed class MassEditReviewWindow : Window
             status.Text = cts.IsCancellationRequested
                 ? Loc.F("Cancelled: {0:N0} value(s) written. Continue in FM to see updates.", written)
                 : Loc.F("{0:N0} value(s) written. Continue in FM to see updates.", written);
+            if (cts.IsCancellationRequested) { stopped = true; return; }
             foreach (var page in chosen) { pages.Remove(page); tabBar.Children.Remove(page.Tab); }
             if (selected is null || !pages.Contains(selected)) Select(pages.FirstOrDefault());
             // Done when nothing applicable is left (tables holding only refused lines do not keep the window open).
-            if (!cts.IsCancellationRequested && pages.All(p => p.Plan.Selected == 0)) { applyCts = null; Close(); return; }
+            if (pages.All(p => p.Plan.Selected == 0)) { applyCts = null; Close(); return; }
             Visit();
             Refresh();
         }
         catch (Exception ex)
         {
-            status.Text = UserMessage.For(ex);
+            stopped = true;
+            status.Text = Loc.T("Stopped. Earlier edits may remain. Check History. ", "Đã dừng. Các thay đổi trước đó có thể đã ghi. Xem lịch sử. ") + UserMessage.For(ex);
             Refresh();
         }
         finally
         {
             progressBar.IsVisible = false;
             cancelApply.IsVisible = false;
-            applyCts = null;
-            Refresh();
+            if (applyCts != null) { applyCts = null; Refresh(); }
         }
     }
 }

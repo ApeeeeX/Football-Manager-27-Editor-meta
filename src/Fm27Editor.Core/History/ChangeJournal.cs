@@ -11,7 +11,7 @@ public sealed record ChangeLabel(string Name, int Divisor = 1, int Parts = 1, Ch
     string[]? PartNames = null, Action<IProcessMemory>? ValidateUndo = null);
 
 /// <remarks><see cref="Flags"/>: one byte of checkboxes; <c>PartNames[bit]</c> names each bit and the entry shows the boxes that changed ("Is Covered on").</remarks>
-public enum ChangeValueKind { Number, Float, Date, Colour, Signed, Flags }
+public enum ChangeValueKind { Number, Float, Date, Colour, Signed, Flags, PlayerRating, StaffRating }
 
 /// <summary>One write to the game: the bytes before and after, and whether it has been put back.</summary>
 public sealed class ChangeEntry(ulong address, byte[] before, byte[] after)
@@ -26,6 +26,8 @@ public sealed class ChangeEntry(ulong address, byte[] before, byte[] after)
     public ChangeLabel? HintLabel { get; internal init; }
     /// <summary>The Core method that did the write ("Nation Kits: Colour"), the last resort before an address.</summary>
     public string? Caller { get; internal init; }
+
+    internal Action<IProcessMemory>? WriterGuard { get; set; }
 
     public string Name => Label?.Name ?? $"0x{Address:X} ({Before.Length} bytes)";
     public string BeforeText => Label?.PartNames is { } names ? ChangedParts(names, Before, After, Label) : Format(Before, Label);
@@ -60,6 +62,10 @@ public sealed class ChangeEntry(ulong address, byte[] before, byte[] after)
         }
         switch (label?.Kind)
         {
+            case ChangeValueKind.PlayerRating when bytes.Length == 1:
+                return Players.AttributeScaling.ToDisplay(bytes[0], label.Divisor).ToString();
+            case ChangeValueKind.StaffRating when bytes.Length == 1:
+                return Math.Round(bytes[0] / (double)label.Divisor, MidpointRounding.AwayFromZero).ToString();
             case ChangeValueKind.Float when bytes.Length == 4:
                 return BitConverter.ToSingle(bytes).ToString("0.######", System.Globalization.CultureInfo.InvariantCulture);
             case ChangeValueKind.Date when bytes.Length == 4:
@@ -97,7 +103,12 @@ public sealed class ChangeGroup(long id, DateTimeOffset time, string kind, strin
     public string Kind { get; } = kind;
     public string Entity { get; } = entity;
     public string Title { get; } = title;
-    internal Func<ulong, int, ChangeLabel?>? Labeler { get; } = labeler;
+    internal Func<ulong, int, ChangeLabel?>? Labeler { get; set; } = labeler;
+    internal ulong? Target { get; init; }
+    Dictionary<(ulong Address, int Size), ChangeEntry>? index;
+    internal Dictionary<(ulong Address, int Size), ChangeEntry> ByLocation =>
+        index ??= Entries.Count == 0 ? [] : Entries.ToDictionary(e => (e.Address, e.Before.Length));
+    internal void ReleaseIndex() => index = null;
     public List<ChangeEntry> Entries { get; } = [];
     public bool FullyUndone => Entries.Count > 0 && Entries.All(e => e.Undone);
 }
@@ -113,17 +124,28 @@ public sealed class ChangeJournal
     public static readonly TimeSpan MergeWindow = TimeSpan.FromSeconds(5);
 
     readonly object _gate = new();
+    static readonly IComparer<ChangeGroup> ById = Comparer<ChangeGroup>.Create(static (a, b) => a.Id.CompareTo(b.Id));
     readonly List<ChangeGroup> _groups = [];
     readonly List<(ulong Start, ulong End)> _fresh = [];
     ChangeGroup? _open;
     int _depth, _suppress;
-    long _nextId = 1;
+    long _nextId = 1, _revision;
+
+    public long Revision { get { lock (_gate) return _revision; } }
+
+    public (long Revision, int Pending) ReviewUndo()
+    {
+        lock (_gate) return (_revision, _groups.Sum(g => g.Entries.Count(e => !e.Undone)));
+    }
 
     /// <summary>Counts every write recorded so far, so a caller can tell whether an action changed anything.</summary>
     public long Writes { get { lock (_gate) return _writes; } }
     long _writes;
 
+    public Func<Exception, string>? DescribeFailure { get; init; }
+    string Failure(Exception error) => DescribeFailure?.Invoke(error) ?? error.Message;
     public event Action? Changed;
+    public event Action<IEnumerable<ChangeEntry>>? Restored;
 
     public IReadOnlyList<ChangeGroup> Groups { get { lock (_gate) return _groups.ToArray(); } }
 
@@ -131,11 +153,11 @@ public sealed class ChangeJournal
     /// Opens a group (or joins the one already open). Writes made until the returned scope is disposed are recorded; a scope that
     /// recorded nothing leaves no group.
     /// </summary>
-    public IDisposable Begin(string kind, string entity, string title, Func<ulong, int, ChangeLabel?>? labeler = null)
+    public IDisposable Begin(string kind, string entity, string title, Func<ulong, int, ChangeLabel?>? labeler = null, ulong? target = null)
     {
         lock (_gate)
         {
-            if (_open is null) _open = new ChangeGroup(_nextId++, DateTimeOffset.Now, kind, entity, title, labeler);
+            if (_open is null) _open = new ChangeGroup(_nextId++, DateTimeOffset.Now, kind, entity, title, labeler) { Target = target };
             _depth++;
         }
         return new Scope(this);
@@ -156,6 +178,7 @@ public sealed class ChangeJournal
             _open = null;
             if (group.Entries.Count == 0) return;
             foreach (var entry in group.Entries) entry.Label = group.Labeler?.Invoke(entry.Address, entry.Before.Length);
+            group.Labeler = null;
             // A write nothing names is called after what the save was doing ("Sponsor: Total"), not by its address.
             foreach (var entry in group.Entries.Where(e => e.Label is null && e.Hint is not null)) entry.Label = entry.HintLabel ?? new ChangeLabel(entry.Hint!);
             if (group.Title is not ("Page save" or "Edit"))
@@ -165,13 +188,32 @@ public sealed class ChangeJournal
                     unnamed[i].Label = new ChangeLabel(unnamed.Count == 1 ? group.Title : $"{group.Title} ({i + 1})");
             }
             foreach (var entry in group.Entries.Where(e => e.Label is null && e.Caller is not null)) entry.Label = new ChangeLabel(entry.Caller!);
-            if (_groups.Count > 0 && _groups[^1] is { } last && last.Kind == group.Kind && last.Entity == group.Entity && last.Title == group.Title
-                && group.Time - last.Time <= MergeWindow && !last.Entries.Any(e => e.Undone))
+            foreach (var entry in group.Entries)
+            {
+                var check = entry.WriterGuard;
+                if (entry.HintLabel?.ValidateUndo is { } hint && entry.Label?.ValidateUndo != hint) check += hint;
+                if (check is null) continue;
+                var label = entry.Label ?? new ChangeLabel(entry.Name);
+                entry.Label = label with { ValidateUndo = label.ValidateUndo + check };
+                entry.WriterGuard = null;
+            }
+            if (group.Kind is not ("Mass edit" or "Squad Preset") && _groups.Count > 0 && _groups[^1] is { } last && last.Kind == group.Kind && last.Entity == group.Entity && last.Title == group.Title
+                && last.Target == group.Target && group.Time - last.Time <= MergeWindow && !last.Entries.Any(e => e.Undone)
+                && group.Entries.All(e => !last.ByLocation.TryGetValue((e.Address, e.Before.Length), out var prior)
+                    || prior.After.AsSpan().SequenceEqual(e.Before)))
             {
                 foreach (var entry in group.Entries) Merge(last, entry);
                 last.Time = group.Time;
+                if (last.Entries.Count == 0) _groups.RemoveAt(_groups.Count - 1);
             }
-            else _groups.Add(group);
+            else
+            {
+                if (_groups.Count > 0) _groups[^1].ReleaseIndex();
+                _groups.Add(group);
+            }
+            // A mass review is never merged. The lookup table is only needed while recording it.
+            if (group.Kind is "Mass edit" or "Squad Preset") group.ReleaseIndex();
+            _revision++;
             raise = true;
         }
         if (raise) Changed?.Invoke();
@@ -185,7 +227,7 @@ public sealed class ChangeJournal
             if (_suppress > 0 || _open is null || before.AsSpan().SequenceEqual(after)) return;
             if (_fresh.Any(r => address >= r.Start && address < r.End)) return;
             _writes++;
-            Merge(_open, new ChangeEntry(address, before, after) { Hint = ChangeContext.Current, HintLabel = ChangeContext.CurrentLabel, Caller = ChangeContext.Current is null ? ChangeContext.CallerName() : null });
+            Merge(_open, new ChangeEntry(address, before, after) { WriterGuard = ChangeContext.CurrentGuard, Hint = ChangeContext.Current, HintLabel = ChangeContext.CurrentLabel, Caller = ChangeContext.Current is null ? ChangeContext.CallerName() : null });
         }
     }
 
@@ -197,10 +239,25 @@ public sealed class ChangeJournal
 
     static void Merge(ChangeGroup group, ChangeEntry entry)
     {
-        var same = group.Entries.FirstOrDefault(e => e.Address == entry.Address && e.Before.Length == entry.Before.Length);
-        if (same is null) { group.Entries.Add(entry); return; }
+        var key = (entry.Address, entry.Before.Length);
+        if (!group.ByLocation.TryGetValue(key, out var same))
+        {
+            group.ByLocation.Add(key, entry);
+            group.Entries.Add(entry);
+            return;
+        }
         same.After = entry.After;
-        if (same.Before.AsSpan().SequenceEqual(same.After)) group.Entries.Remove(same);
+        if (entry.WriterGuard is { } guard && same.WriterGuard != guard) same.WriterGuard += guard;
+        if (entry.Label?.ValidateUndo is { } check && same.Label?.ValidateUndo != check)
+        {
+            var label = same.Label ?? new ChangeLabel(same.Name);
+            same.Label = label with { ValidateUndo = label.ValidateUndo + check };
+        }
+        if (same.Before.AsSpan().SequenceEqual(same.After))
+        {
+            group.ByLocation.Remove(key);
+            group.Entries.Remove(same);
+        }
     }
 
     /// <summary>Puts one entry back. False with a reason when the game no longer holds the written bytes.</summary>
@@ -209,7 +266,8 @@ public sealed class ChangeJournal
         error = null;
         lock (_gate)
         {
-            var owner = _groups.FirstOrDefault(g => g.Entries.Contains(entry));
+            var owner = _groups.FindLast(g => g.Entries.Contains(entry));
+            if (owner is null) { error = "Edit belongs to a different session"; return false; }
             if (owner is { Entries.Count: > 1 }) { error = "Undo the complete edit to preserve related values"; return false; }
             if (entry.Undone) { error = "Already undone"; return false; }
             var current = new byte[entry.After.Length];
@@ -218,60 +276,110 @@ public sealed class ChangeJournal
             _suppress++;
             try
             {
-                MemoryWriteBatch.Run(memory, staged =>
-                {
-                    entry.Label?.ValidateUndo?.Invoke(staged);
-                    if (!staged.Read(entry.Address, entry.After.Length).AsSpan().SequenceEqual(entry.After))
-                        throw new Players.StaleObjectException("The value changed since this edit");
-                    if (!staged.TryWrite(entry.Address, entry.Before)) throw new MemoryAccessException("Could not undo the edit");
-                });
+                UndoTransaction.Restore(memory, [entry]);
             }
-            catch (Exception ex) { error = ex.Message; return false; }
+            catch (Exception ex) { error = Failure(ex); return false; }
             finally { _suppress--; }
             // A code patch undone must also leave the instruction cache behind, or a thread may run the patched bytes.
             if (memory is ICodePatchHost host) host.FlushCode(entry.Address, entry.Before.Length);
             entry.Undone = true;
+            _revision++;
         }
+        Restored?.Invoke([entry]);
         Changed?.Invoke();
         return true;
     }
 
     /// <summary>Puts a whole group back, newest write first; returns how many entries were restored and why others were not.</summary>
-    public (int Restored, List<string> Errors) Undo(ChangeGroup group, IProcessMemory memory)
+    public (int Restored, List<string> Errors) Undo(ChangeGroup group, IProcessMemory memory, long? revision = null)
     {
+        (int Restored, List<string> Errors) result;
         lock (_gate)
         {
-            var entries = group.Entries.AsEnumerable().Reverse().Where(e => !e.Undone).ToArray();
-            if (entries.Length == 0) return (0, []);
-            _suppress++;
-            try
+            if (revision.HasValue && revision != _revision)
+                return (0, [Failure(new Players.StaleObjectException("Edit history changed since review"))]);
+            int index = _groups.BinarySearch(group, ById);
+            if (index < 0 || !ReferenceEquals(group, _groups[index])) return (0, ["Edit belongs to a different session"]);
+            result = RestoreGroup(group, memory, out _);
+        }
+        if (result.Restored != 0)
+        {
+            Restored?.Invoke(group.Entries);
+            Changed?.Invoke();
+        }
+        return result;
+    }
+
+    // One confirmed revision, one edit lock and one UI notification. Stop only between complete groups.
+    public (int Restored, int Refused, string? Error) UndoAll(long revision, IProcessMemory memory,
+        CancellationToken cancellation = default, IProgress<int>? progress = null)
+    {
+        int restored = 0, refused = 0;
+        List<ChangeGroup>? successes = Restored == null ? null : [];
+        string? first = null;
+        lock (_gate)
+        {
+            if (_revision != revision || _open != null) throw new Players.StaleObjectException("Edit history changed since review");
+            long nextUpdate = Environment.TickCount64 + 100;
+            for (int i = _groups.Count - 1; i >= 0 && !cancellation.IsCancellationRequested; i--)
             {
-                MemoryWriteBatch.Run(memory, staged =>
+                var group = _groups[i];
+                var (count, errors) = RestoreGroup(group, memory, out bool unsafeToContinue);
+                restored += count;
+                if (count > 0) successes?.Add(group);
+                if (errors.Count != 0)
                 {
-                    foreach (var entry in entries)
-                    {
-                        entry.Label?.ValidateUndo?.Invoke(staged);
-                        if (!staged.Read(entry.Address, entry.After.Length).AsSpan().SequenceEqual(entry.After))
-                            throw new Players.StaleObjectException("The value changed since this edit");
-                        if (!staged.TryWrite(entry.Address, entry.Before)) throw new MemoryAccessException("Could not undo the edit");
-                    }
-                });
-                foreach (var entry in entries)
+                    refused += group.Entries.Count(e => !e.Undone);
+                    string detail = $"{group.Entity} · {group.Title} · {errors[0]}";
+                    if (unsafeToContinue) { first = detail; break; }
+                    first ??= detail;
+                }
+                if (progress != null && Environment.TickCount64 >= nextUpdate)
                 {
-                    if (memory is ICodePatchHost host) host.FlushCode(entry.Address, entry.Before.Length);
-                    entry.Undone = true;
+                    progress.Report(restored + refused);
+                    nextUpdate = Environment.TickCount64 + 100;
                 }
             }
-            catch (Exception ex) { return (0, [ex.Message]); }
-            finally { _suppress--; }
-            Changed?.Invoke();
-            return (entries.Length, []);
         }
+        if (restored != 0)
+        {
+            if (successes != null) Restored?.Invoke(successes.SelectMany(g => g.Entries));
+            Changed?.Invoke();
+        }
+        return (restored, refused, first);
+    }
+
+    (int Restored, List<string> Errors) RestoreGroup(ChangeGroup group, IProcessMemory memory, out bool unsafeToContinue)
+    {
+        unsafeToContinue = false;
+        int count = group.Entries.Count(static e => !e.Undone);
+        if (count == 0) return (0, []);
+        var entries = new ChangeEntry[count];
+        foreach (var entry in group.Entries)
+            if (!entry.Undone) entries[--count] = entry;
+        _suppress++;
+        try
+        {
+            UndoTransaction.Restore(memory, entries);
+            foreach (var entry in entries)
+            {
+                if (memory is ICodePatchHost host) host.FlushCode(entry.Address, entry.Before.Length);
+                entry.Undone = true;
+            }
+            _revision++;
+        }
+        catch (Exception ex)
+        {
+            unsafeToContinue = ex is AggregateException or MemoryAccessException;
+            return (0, [Failure(ex)]);
+        }
+        finally { _suppress--; }
+        return (entries.Length, []);
     }
 
     public void Clear()
     {
-        lock (_gate) _groups.Clear();
+        lock (_gate) { _groups.Clear(); _revision++; }
         Changed?.Invoke();
     }
 }

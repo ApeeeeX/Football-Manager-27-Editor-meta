@@ -3,6 +3,8 @@ using Avalonia.Controls;
 using Avalonia.Data;
 using Avalonia.Layout;
 using Fm27Editor.Core.Players;
+using Fm27Editor.Core.History;
+using System.Runtime.CompilerServices;
 
 namespace Fm27Editor.App;
 
@@ -17,7 +19,11 @@ public sealed partial class MainWindow
         public string BeforeText => Retirement is { } retirement ? retirement.RetirementDate is { } retires ? DateSetting.Format(retires) : Loc.S("None") : Before.ToString(Inv);
         public string AfterText => Retirement is not null ? Loc.S("Continue") : After.ToString(Inv);
     }
-    readonly Stack<List<SquadPresetStep>> squadPresetUndo = new();
+    // A cleared or disconnected journal must not keep entire squad snapshots alive.
+    readonly ConditionalWeakTable<ChangeGroup, List<SquadPresetStep>> squadPresetUndo = new();
+
+    ChangeGroup? LastSquadPreset() => backend.Edits.Journal?.Groups.LastOrDefault(g =>
+        g.Kind == "Squad Preset" && !g.FullyUndone && squadPresetUndo.TryGetValue(g, out var steps) && steps.Count > 0);
 
     Control CreateSquadPresetBar(Func<IReadOnlyList<PlayerRecord>> getSquad, Action? onApplied = null)
     {
@@ -30,7 +36,7 @@ public sealed partial class MainWindow
         var retirement = new Button { Content = Loc.S("Prevent retirement"), IsEnabled = new PlannedRetirements(backend.Session.Memory, backend.Session.Profile, backend.Session.ModuleBase).IsSupported };
         var freeze = new Button { Content = Loc.S("Freeze squad") };
         var unfreeze = new Button { Content = Loc.S("Unfreeze squad") };
-        var undo = new Button { Content = Loc.S("Undo preset"), IsEnabled = squadPresetUndo.Count > 0 };
+        var undo = new Button { Content = Loc.S("Undo preset"), IsEnabled = LastSquadPreset() != null };
         fitness.Click += async (_, _) => { await ShowSquadPresetAsync(getSquad(), PlayerPreset.Fitness, false, false, false, false); onApplied?.Invoke(); };
         morale.Click += async (_, _) => { await ShowSquadPresetAsync(getSquad(), PlayerPreset.Morale, false, false, false, false); onApplied?.Invoke(); };
         heal.Click += async (_, _) => { await ShowSquadPresetAsync(getSquad(), PlayerPreset.Fitness, false, true, false, false); onApplied?.Invoke(); };
@@ -69,12 +75,18 @@ public sealed partial class MainWindow
 
     async Task ShowSquadPresetAsync(IReadOnlyList<PlayerRecord> squad, PlayerPreset preset, bool undoing, bool heal, bool removeUnhappiness, bool liftBans, bool maxAttributes = false, bool preventRetirement = false)
     {
-        if (undoing && squadPresetUndo.Count == 0) return;
+        var previous = undoing ? LastSquadPreset() : null;
+        List<SquadPresetStep> batch = [];
+        if (undoing)
+        {
+            if (previous == null || !squadPresetUndo.TryGetValue(previous, out var saved)) return;
+            batch = saved;
+        }
         List<SquadPresetStep> changes;
         int unavailable = 0;
         try
         {
-            changes = undoing ? squadPresetUndo.Peek().AsEnumerable().Reverse().ToList()
+            changes = undoing ? batch.AsEnumerable().Reverse().ToList()
                 : heal || removeUnhappiness || liftBans || maxAttributes || preventRetirement ? [] : PlayerPresetBatch.Plan(squad, backend.Session.PlayerFields, preset).Select(c => new SquadPresetStep(c, null)).ToList();
             if (maxAttributes && !undoing)
             {
@@ -132,7 +144,11 @@ public sealed partial class MainWindow
         table.Columns.Add(new DataGridTextColumn { Header = undoing ? Loc.S("Current") : Loc.S("After"), Binding = new Binding("AfterText"), Width = new DataGridLength(109) });
         var apply = new Button { Content = undoing ? Loc.S("Undo") : Loc.S("Apply"), IsEnabled = changes.Count > 0, Classes = { "accent" } };
         var text = new TextBlock { Text = Loc.F("{0:N0} changes", changes.Count) + (unavailable > 0 ? Loc.F(", {0:N0} unavailable", unavailable) : ""), VerticalAlignment = VerticalAlignment.Center };
-        var footer = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Margin = new Thickness(0, 8, 0, 0), Children = { apply, text } };
+        bool restoreGroup = undoing && changes.All(step => step.Scalar != null || step.Attribute != null);
+        using var cancel = new CancellationTokenSource();
+        var stop = new Button { Content = Loc.S("Cancel"), IsVisible = false };
+        stop.Click += (_, _) => { cancel.Cancel(); stop.IsEnabled = false; };
+        var footer = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Margin = new Thickness(0, 8, 0, 0), Children = { apply, stop, text } };
         var root = new DockPanel { Margin = new Thickness(12) };
         DockPanel.SetDock(footer, Dock.Bottom); root.Children.Add(footer);
         root.Children.Add(table); window.Content = root;
@@ -142,20 +158,46 @@ public sealed partial class MainWindow
         {
             if (running) return;
             running = busy = true; apply.IsEnabled = false;
-            var batch = undoing ? squadPresetUndo.Peek() : new List<SquadPresetStep>();
+            stop.IsVisible = !restoreGroup;
+            var edits = backend.Edits;
+            var journal = edits.Journal;
+            long lastId = journal?.Groups.LastOrDefault()?.Id ?? 0;
+            var progress = new Progress<int>(done => { if (running) text.Text = $"{done:N0} / {changes.Count:N0}"; });
             int count = 0;
             Exception? failure = null;
             try
             {
                 await Task.Run(() =>
                 {
+                    if (restoreGroup)
+                    {
+                        edits.ExecuteUnrecorded(() =>
+                        {
+                            var (restored, errors) = journal!.Undo(previous!, backend.Session.Memory);
+                            if (errors.Count > 0) throw new InvalidOperationException(errors[0]);
+                            count = restored;
+                            batch.Clear();
+                        });
+                        return;
+                    }
+                    using var group = edits.Group("Squad Preset", "Players", undoing ? Loc.S("Undo preset") : actionTitle);
+                    long update = Environment.TickCount64 + 100;
                     foreach (var change in changes)
                     {
+                        if (cancel.IsCancellationRequested) break;
+                        if (Environment.TickCount64 >= update)
+                        {
+                            ((IProgress<int>)progress).Report(count);
+                            update = Environment.TickCount64 + 100;
+                        }
                         try
                         {
-                            backend.Edits.Execute("Squad Preset", "Players", "Edit", () =>
+                            edits.ExecuteUnrecorded(() =>
                             {
-                                void Record() { if (undoing) batch.Remove(change); else batch.Add(change); count++; }
+                                string name = $"{change.Player.DisplayName} · {change.Field}";
+                                using var label = ChangeContext.Describe(new ChangeLabel(name, Kind: change.Attribute != null
+                                    ? ChangeValueKind.PlayerRating : ChangeValueKind.Number, ValidateUndo: change.Attribute != null || change.Scalar != null ? null : backend.Session.Writer.UndoGuard(change.Player)));
+                                void Record() { if (undoing) batch.RemoveAt(batch.Count - 1); else batch.Add(change); count++; }
                                 if (change.Scalar is { } scalar)
                                 {
                                     if (undoing) PlayerPresetBatch.Undo(scalar, backend.Session.Players, backend.Session.PlayerFields, Record);
@@ -198,12 +240,16 @@ public sealed partial class MainWindow
                         catch (Exception ex) { failure = ex; break; }
                     }
                 });
-                if (undoing && batch.Count == 0) squadPresetUndo.Pop();
-                else if (!undoing && batch.Count > 0) squadPresetUndo.Push(batch);
+                if (undoing && batch.Count == 0) squadPresetUndo.Remove(previous!);
+                else if (!undoing && batch.Count > 0 && journal?.Groups.LastOrDefault() is { Kind: "Squad Preset" } recorded && recorded.Id > lastId)
+                    squadPresetUndo.Add(recorded, batch);
                 text.Text = failure is null ? Loc.F("{0:N0} changes applied", count) : Loc.F("{0:N0} completed. {1}", count, UserMessage.For(failure));
+                if (failure == null && cancel.IsCancellationRequested && count < changes.Count)
+                    text.Text = Loc.T($"Stopped after {count:N0} of {changes.Count:N0} changes", $"Đã dừng sau {count:N0} trên {changes.Count:N0} thay đổi");
                 result = text.Text;
             }
-            finally { running = busy = false; }
+            catch (Exception ex) { result = text.Text = UserMessage.For(ex); }
+            finally { running = busy = false; stop.IsVisible = false; }
         };
         await window.ShowDialog(this);
         if (backend.State.Status == ConnectionStatus.Connected)

@@ -113,6 +113,13 @@ public sealed class StaffRepository(IProcessMemory memory, OffsetProfile profile
     }
 
     /// <summary>Re-reads one staff member at its person-anchor address (the address a <see cref="StaffRecord"/> carries); null when it is no longer a staff object.</summary>
+    public StaffRecord? ReloadSame(StaffRecord expected)
+    {
+        var fresh = Reload(S.DirectStaffVector ? expected.StaffAddress : expected.Address);
+        return fresh is not null && fresh.Id == expected.Id && fresh.Address == expected.Address &&
+            fresh.StaffAddress == expected.StaffAddress ? fresh : null;
+    }
+
     public StaffRecord? Reload(ulong address)
     {
         var s = S;
@@ -288,6 +295,25 @@ public sealed class StaffWriter(IProcessMemory memory, OffsetProfile profile, ul
 {
     StaffOffsets S => profile.Staff ?? throw new InvalidOperationException("Profile has no staff offsets");
 
+    /// <summary>Stage one page against one staff identity. Training categories see earlier staged attributes.</summary>
+    public StaffRecord ApplyPage(StaffRecord staff, Action<StaffWriter, StaffRepository> stage, Action<StaffRecord>? verify = null)
+    {
+        var batch = new MemoryWriteBatch(memory, coalesceAdjacentWrites: false);
+        var staged = new StaffWriter(batch, profile, moduleBase);
+        staged.RequireStaff(staff);
+        stage(staged, new StaffRepository(batch, profile, moduleBase));
+        StaffRecord fresh = null!;
+        using var guard = History.ChangeContext.GuardUndo(UndoGuard(staff));
+        batch.Commit(() =>
+        {
+            RequireStaff(staff);
+            fresh = new StaffRepository(memory, profile, moduleBase).ReloadSame(staff)
+                ?? throw new StaleObjectException("Staff identity changed during save");
+            verify?.Invoke(fresh);
+        }, () => RequireStaff(staff));
+        return fresh;
+    }
+
     /// <summary>Read the exact stored byte for reversible batch edits, checking identity and the decoded snapshot.</summary>
     public byte ReadAttributeRaw(StaffRecord staff, StaffAttribute attribute)
     {
@@ -451,17 +477,27 @@ public sealed class StaffWriter(IProcessMemory memory, OffsetProfile profile, ul
             throw new MemoryAccessException($"Write at 0x{address:X} failed");
     }
 
-    void RequireStaff(StaffRecord staff)
+    internal Action<IProcessMemory> UndoGuard(StaffRecord staff)
     {
-        var k = staff.Kind;
-        if (memory.ReadUInt64(staff.StaffAddress) != moduleBase + k.StaffVtableRva)
-            throw new StaleObjectException($"0x{staff.StaffAddress:X} is no longer a staff object");
+        var address = staff.Address;
+        var staffAddress = staff.StaffAddress;
+        var id = staff.Id;
+        var kind = staff.Kind;
+        return source => RequireStaff(source, address, staffAddress, id, kind);
+    }
+
+    void RequireStaff(StaffRecord staff) => RequireStaff(memory, staff.Address, staff.StaffAddress, staff.Id, staff.Kind);
+
+    void RequireStaff(IProcessMemory source, ulong address, ulong staffAddress, int id, StaffKind k)
+    {
+        if (source.ReadUInt64(staffAddress) != moduleBase + k.StaffVtableRva)
+            throw new StaleObjectException($"0x{staffAddress:X} is no longer a staff object");
         // On the direct builds the person fields sit inside the staff object and need no vtable of their own.
-        if (!S.DirectStaffVector && memory.ReadUInt64(staff.Address) != moduleBase + k.PersonVtableRva)
-            throw new StaleObjectException($"0x{staff.Address:X} is no longer a person object");
+        if (!S.DirectStaffVector && source.ReadUInt64(address) != moduleBase + k.PersonVtableRva)
+            throw new StaleObjectException($"0x{address:X} is no longer a person object");
         ulong personDelta = S.DirectStaffVector ? (ulong)k.DirectPersonDelta : (ulong)k.PersonVectorPersonDelta;
-        if (staff.Address != staff.StaffAddress + personDelta ||
-            (staff.Id > 0 && BitConverter.ToInt32(memory.Read(staff.Address + (ulong)S.Id, 4)) != staff.Id))
+        if (address != staffAddress + personDelta ||
+            (id > 0 && BitConverter.ToInt32(source.Read(address + (ulong)S.Id, 4)) != id))
             throw new StaleObjectException("Staff identity changed since it was read");
     }
 }

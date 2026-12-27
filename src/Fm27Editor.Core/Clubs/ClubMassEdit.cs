@@ -51,12 +51,16 @@ public static class ClubMassEdit
     static void Write(ClubMassChange change, IProcessMemory memory, OffsetProfile profile, ulong moduleBase, long expected, long value, Action? onWritten)
     {
         if (!IsSupported(profile, change.Field)) throw new InvalidOperationException("This field cannot be edited as a batch");
-        RequireClub(change.Club, memory, profile, moduleBase);
         var offset = profile.Club!.Fields![change.Field];
         ulong root = RootOf(change.Club, offset);
-        if (!change.Owners.SequenceEqual(ReadOwners(root, offset, memory)))
-            throw new StaleObjectException($"{change.Field}: pointer path changed");
-        new ClubFieldAccess(memory, profile, moduleBase).Set(root, change.Field, expected, value);
+        void Guard(IProcessMemory source)
+        {
+            RequireClub(change.Club, source, profile, moduleBase);
+            if (!change.Owners.SequenceEqual(ReadOwners(root, offset, source)))
+                throw new StaleObjectException($"{change.Field}: pointer path changed");
+        }
+        new ClubFieldAccess(memory, profile, moduleBase).ApplyBatch(change.Club.Address, change.Club.Id,
+            [(root, change.Field, expected, value)], Guard);
         onWritten?.Invoke();
     }
 
@@ -73,7 +77,7 @@ public static class ClubMassEdit
         return owners.ToArray();
     }
 
-    static void RequireClub(ClubEntry club, IProcessMemory memory, OffsetProfile profile, ulong moduleBase)
+    internal static void RequireClub(ClubEntry club, IProcessMemory memory, OffsetProfile profile, ulong moduleBase)
     {
         var offsets = profile.Club ?? throw new InvalidOperationException("Profile has no club offsets");
         int idOffset = offsets.Id ?? throw new InvalidOperationException("Profile has no club ID");

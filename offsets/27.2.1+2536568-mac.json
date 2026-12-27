@@ -190,6 +190,8 @@
     "managerRootRva": "0x57E44B0"
   },
   "staff": {
+    "clubFootballDirector": "0x148",
+    "squadType": "0x28",
     "personDetails": {
       "personVtable": "0x56BF0D8"
     },

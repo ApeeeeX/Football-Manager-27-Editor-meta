@@ -78,6 +78,13 @@ internal sealed partial class MassEditWindow : Window
     {
         this.host = host;
         backend = host.Backend;
+        openedData = backend.Data;
+        openedSession = backend.State.Status == ConnectionStatus.Connected ? backend.Session : null;
+        // Pin the exact rows shown at opening. An empty filter must stay empty.
+        shownPlayers = host.MassEditPlayers;
+        shownStaff = host.MassEditStaff;
+        shownClubs = host.MassEditClubs;
+        shownNations = host.MassEditNations;
         Title = Loc.S("Mass Edit");
         Width = 1022;
         Height = 682;
@@ -106,9 +113,10 @@ internal sealed partial class MassEditWindow : Window
         ToolTip.SetTip(choose, Loc.S("Pick targets with Advanced Search; the result becomes the batch for the current scope."));
         choose.Click += async (_, _) =>
         {
-            if (choosingTargets) return;           // one picker at a time, even while its list is still loading
+            if (choosingTargets || reviewing) return;           // one picker at a time, even while its list is still loading
             choosingTargets = true;
             try { await ChooseTargetsAsync(); }
+            catch (Exception ex) { status.Text = UserMessage.For(ex); }
             finally { choosingTargets = false; }
         };
         var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center, Children = { label, target, choose } };
@@ -119,11 +127,13 @@ internal sealed partial class MassEditWindow : Window
         var cancel = new Button { Content = Loc.S("Cancel"), MinWidth = 80 };
         cancel.Click += (_, _) => Close();
         apply.Click += (_, _) => _ = ReviewAsync();
-        right.Children.Add(cancel); right.Children.Add(apply);
+        right.Children.Add(host.BuildBugButton(this, () => status.Text)); right.Children.Add(cancel); right.Children.Add(apply);
         DockPanel.SetDock(right, Dock.Right);
         bottom.Children.Add(right);
         clear.Click += (_, _) => Clear();
-        var left = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center, Children = { clear, status } };
+        status.TextWrapping = TextWrapping.Wrap;
+        status.Margin = new Thickness(8, 0);
+        var left = new DockPanel { Children = { clear, status } };
         bottom.Children.Add(left);
 
         var root = new DockPanel();
@@ -218,7 +228,7 @@ internal sealed partial class MassEditWindow : Window
         AddHeader(general, "Ability");
         Add(general, Kind.PlayerQuality, (int)PlayerQuality.CurrentAbility, "Ability", "Current Ability", 1, 200);
         Add(general, Kind.PlayerQuality, (int)PlayerQuality.PotentialAbility, "Ability", "Potential Ability", 1, 200);
-        AddCheck(general, "Match CA to PA", out _);
+        AddCheck(general, "Match CA to PA", out playerMatch);
         sections.Add(("General", general));
 
         var contract = Panel();
@@ -248,7 +258,7 @@ internal sealed partial class MassEditWindow : Window
         Add(fitness, Kind.PlayerScalar, (int)PlayerField.Condition, "Fitness", "Condition", 5000, 10000);
         Add(fitness, Kind.PlayerScalar, (int)PlayerField.MatchSharpness, "Fitness", "Match Sharpness", 5000, 10000);
         Add(fitness, Kind.PlayerScalar, (int)PlayerField.Jadedness, "Fitness", "Jadedness", -500, 1000);
-        Add(fitness, Kind.PlayerScalar, (int)PlayerField.Morale, "Fitness", "Morale", 0, 20);   // FMRTE docs: 0-20
+        Add(fitness, Kind.PlayerScalar, (int)PlayerField.Morale, "Fitness", "Morale", 1, 20);
         sections.Add(("Fitness", fitness));
 
         var injury = Panel();
@@ -350,9 +360,6 @@ internal sealed partial class MassEditWindow : Window
         foreach (var role in RoleOrder) Add(others, Kind.StaffDetail, DetailRole + (int)role, "Roles Attributes", StaffDetailsMassEdit.RoleLabel(role), 1, 20);
         sections.Add(("Others", others));
 
-        var presets = Panel();
-        AddPreset(presets, "All-in-one (heal, inspire, bans, withdrawal, tactical familiarity)", presetAll);
-        sections.Add(("Presets", presets));
         return sections;
     }
 
@@ -516,12 +523,15 @@ internal sealed partial class MassEditWindow : Window
         var value = new NumericUpDown { Minimum = min, Maximum = max, Increment = 1, Value = initial, FontSize = 12.5, FormatString = "0", IsEnabled = false, HorizontalAlignment = HorizontalAlignment.Stretch };
         if (rowColumns != "*,150,230") { value.ShowButtonSpinner = false; value.HorizontalContentAlignment = HorizontalAlignment.Right; }
         label = kind == Kind.PlayerAttribute ? Loc.Attribute(label) : kind == Kind.ClubField ? Loc.ClubField(label) : label;
-        panel.Children.Add(Row(label, mode, value));
+        panel.Children.Add(Row(label, mode, value, $"  ({min:N0}–{max:N0})"));
         var row = new FieldRow(kind, index, group, label, min, max, mode, value, () => (long)(value.Value ?? 0), () => value.Value = initial);
         fields.Add(row);
         mode.SelectionChanged += (_, _) =>
         {
             MassEditNumberInput.Configure(value, mode.SelectedIndex == ModeChange, min, max);
+            if (mode.SelectedIndex == ModeChange) value.Value = 0;
+            ToolTip.SetTip(value, Loc.T($"Allowed input {value.Minimum:N0} to {value.Maximum:N0}. Final value stays in {min:N0}–{max:N0}.",
+                $"Nhập từ {value.Minimum:N0} đến {value.Maximum:N0}. Kết quả nằm trong {min:N0}–{max:N0}."));
             value.IsEnabled = mode.SelectedIndex != ModeNone;
             MarkDirty();
         };
@@ -551,6 +561,8 @@ internal sealed partial class MassEditWindow : Window
         {
             MassEditNumberInput.Configure(value, mode.SelectedIndex == ModeChange,
                 Fm27Editor.Core.Settings.CurrencySetting.ToDisplay(min), Fm27Editor.Core.Settings.CurrencySetting.ToDisplay(max));
+            if (mode.SelectedIndex == ModeChange) value.Value = 0;
+            ToolTip.SetTip(value, $"{value.Minimum:N0} … {value.Maximum:N0}");
             value.IsEnabled = mode.SelectedIndex != ModeNone;
             MarkDirty();
         };
@@ -583,7 +595,6 @@ internal sealed partial class MassEditWindow : Window
     {
         box = new CheckBox { Content = Loc.S(label), FontSize = 12.5, Margin = new Thickness(4, 6, 0, 2) };
         box.IsCheckedChanged += (_, _) => MarkDirty();
-        if (label.StartsWith("Match CA", StringComparison.Ordinal)) matchCaToPa.Add(box);
         panel.Children.Add(box);
     }
 
@@ -595,68 +606,59 @@ internal sealed partial class MassEditWindow : Window
         panel.Children.Add(box);
     }
 
-    readonly List<CheckBox> matchCaToPa = [];
+    CheckBox? playerMatch, coachMatch;
     ComboBox? contractType;
     ComboBox? contractStatus;
     ComboBox? clauseType;
     NumericUpDown? clauseFee;
     CheckBox? removeClause;
     static readonly short[] ReleaseClauses = [0, 1, 2, 6, 7, 30];
-    IReadOnlyList<PlayerRecord>? cachedPlayers;
-    IReadOnlyList<StaffRecord>? cachedStaff;
-    IReadOnlyList<ClubEntry>? cachedClubs;
-    IReadOnlyList<NationRecord>? cachedNations;
+    readonly LoadedGameData? openedData;
+    readonly Core.Game.GameSession? openedSession;
+    readonly IReadOnlyList<PlayerRecord> shownPlayers;
+    readonly IReadOnlyList<StaffRecord> shownStaff;
+    readonly IReadOnlyList<ClubEntry> shownClubs;
+    readonly IReadOnlyList<NationRecord> shownNations;
+    bool reviewing;
+    void CheckSession()
+    {
+        if (backend.SaveChanged || backend.State.Status != ConnectionStatus.Connected ||
+            !ReferenceEquals(openedSession, backend.Session) || !ReferenceEquals(openedData, backend.Data))
+            throw new SaveChangedException();
+        if (!backend.Session.CanWrite) throw new InvalidOperationException(Loc.S("Editor is attached read-only"));
+    }
 
     // What Review copied from the controls on the window thread; the background plan reads only these.
     List<FieldInput> planFields = [];
-    bool planInjuryClear, planPresetAll, planPresetTu, planMatchCaToPa, planRemoveClause;
+    bool planInjuryClear, planPresetAll, planPresetTu, planPlayerMatch, planCoachMatch, planRemoveClause;
     InjuryType? planInjuryType;
     int planContractStatus, planContractType, planClauseType, planClauseFee;
     int[] planMoveStates = [];
-    IReadOnlyList<PlayerRecord>? snapShownPlayers;
-    IReadOnlyList<StaffRecord>? snapShownStaff;
-    IReadOnlyList<ClubEntry>? snapShownClubs;
-    IReadOnlyList<NationRecord>? snapShownNations;
 
     void SnapshotPlanInputs()
     {
+        if (fields.Any(f => f.ModeIndex != ModeNone && f.ValueControl is NumericUpDown { Value: null }))
+            throw new InvalidOperationException(Loc.T("Enter a number for every enabled field.", "Nhập số cho từng trường đã bật."));
         planFields = fields.Select(f => new FieldInput(f.Kind, f.Index, f.Label, f.Min, f.Max, f.ModeIndex, f.Number)).ToList();
         planInjuryClear = injuryClear?.IsChecked == true;
         planInjuryType = (injuryType?.SelectedItem as InjuryChoice)?.Type;
         planPresetAll = presetAll.Any(c => c.IsChecked == true);
         planPresetTu = presetTu.Any(c => c.IsChecked == true);
-        planMatchCaToPa = matchCaToPa.Any(c => c.IsChecked == true);
+        planPlayerMatch = playerMatch?.IsChecked == true;
+        planCoachMatch = coachMatch?.IsChecked == true;
         planMoveStates = moveStates.ToArray();
         planContractStatus = contractStatus?.SelectedIndex ?? 0;
         planContractType = contractType?.SelectedIndex ?? 0;
         planClauseType = clauseType?.SelectedIndex ?? 0;
         planClauseFee = (int)(clauseFee?.Value ?? 0);
         planRemoveClause = removeClause?.IsChecked == true;
-        snapShownPlayers = host.MassEditPlayers;
-        snapShownStaff = host.MassEditStaff;
-        snapShownClubs = host.MassEditClubs;
-        snapShownNations = host.MassEditNations;
-    }
-
-    void ClearPlanSnapshot()
-    {
-        snapShownPlayers = null; snapShownStaff = null; snapShownClubs = null; snapShownNations = null;
     }
 
     string Scope => scope;
-
-    IReadOnlyList<PlayerRecord> PlayerTargets()
-    {
-        if (chosenPlayers is not null) return chosenPlayers;
-        var shown = snapShownPlayers ?? host.MassEditPlayers;
-        if (shown.Count > 0) return shown;
-        if (cachedPlayers is not null) return cachedPlayers;
-        return backend.State.Status == ConnectionStatus.Connected
-            ? cachedPlayers = backend.Session.Players.LoadAll()
-                .Where(p => p.Gender != Fm27Editor.Core.Offsets.Gender.Women && p.Club?.Gender != Fm27Editor.Core.Offsets.Gender.Women)
-                .ToArray()
-            : [];
-    }
+    IReadOnlyList<PlayerRecord> PlayerTargets() => chosenPlayers ?? shownPlayers;
+    IReadOnlyList<StaffRecord> StaffTargets() => chosenStaff ?? shownStaff;
+    IReadOnlyList<ClubEntry> ClubTargets() => chosenClubs ?? shownClubs;
+    IReadOnlyList<NationRecord> NationTargets() => chosenNations ?? shownNations;
 
     bool choosingTargets;
     Task<(IReadOnlyList<PlayerRecord> Source, IReadOnlyList<NationRecord> Nations, IReadOnlyList<ClubEntry> Clubs)>? searchData;
@@ -671,22 +673,17 @@ internal sealed partial class MassEditWindow : Window
 
     async Task ChooseTargetsAsync()
     {
-        if (backend.State.Status != ConnectionStatus.Connected) return;
-        snapShownPlayers = host.MassEditPlayers;
-        (IReadOnlyList<PlayerRecord> Source, IReadOnlyList<NationRecord> Nations, IReadOnlyList<ClubEntry> Clubs) targets;
-        try
-        {
-            if (searchData is null || searchData.IsFaulted || searchData.IsCanceled) searchData = Task.Run(LoadSearchData);
-            targets = await searchData;
-        }
-        finally { ClearPlanSnapshot(); }
+        CheckSession();
+        if (searchData is null || searchData.IsFaulted || searchData.IsCanceled) searchData = Task.Run(LoadSearchData);
+        var targets = await searchData;
+        CheckSession();
         var dialog = new AttributeFilterDialog(
             new PlayerFilter { Gender = Fm27Editor.Core.Offsets.Gender.Men, ExcludeWomenClubs = true },
             FilterPresetStore.LoadOrDefaults(), null, targets.Source,
             targets.Nations, targets.Clubs,
             initialScope: Scope,
-            staffSource: () => StaffTargets(),
-            clubSource: () => ClubTargets(),
+            staffSource: () => openedData?.Staff ?? shownStaff,
+            clubSource: () => targets.Clubs,
             clubAccess: new ClubFieldAccess(backend.Session.Memory, backend.Session.Profile, backend.Session.ModuleBase),
             today: backend.Session.ReadGameDate(),
             nationSource: () => targets.Nations,
@@ -696,19 +693,20 @@ internal sealed partial class MassEditWindow : Window
             initialNationCriteria: nationCriteria);
         await dialog.ShowDialog(this);
         if (!dialog.Saved) return;
+        CheckSession();
 
         switch (dialog.SelectedScope)
         {
             case "Coach":
-                chosenStaff = dialog.MatchedStaff;
+                chosenStaff = dialog.MatchedStaff ?? [];
                 SelectScope("Coach");
                 break;
             case "Club":
-                chosenClubs = dialog.MatchedClubs;
+                chosenClubs = dialog.MatchedClubs ?? [];
                 SelectScope("Club");
                 break;
             case "Nation":
-                chosenNations = dialog.MatchedNations;
+                chosenNations = dialog.MatchedNations ?? [];
                 nationCriteria = dialog.ResultNationCriteria;
                 SelectScope("Nation");
                 break;
@@ -755,7 +753,8 @@ internal sealed partial class MassEditWindow : Window
 
     internal void SetPlayerTargets(IReadOnlyList<PlayerRecord> players)
     {
-        chosenPlayers = players.ToArray();
+        if (reviewing || choosingTargets) return;
+        chosenPlayers = players.DistinctBy(p => p.Address).ToArray();
         chosenFromGrid = true;
         ShowScope("Player");
         UpdateTarget();
@@ -767,39 +766,6 @@ internal sealed partial class MassEditWindow : Window
     {
         ShowScope(scope);
     }
-    IReadOnlyList<StaffRecord> StaffTargets()
-    {
-        if (chosenStaff is not null) return chosenStaff;
-        var shown = snapShownStaff ?? host.MassEditStaff;
-        if (shown.Count > 0) return shown;
-        if (cachedStaff is not null) return cachedStaff;
-        return backend.State.Status == ConnectionStatus.Connected
-            ? cachedStaff = backend.Session.Staff.LoadAll()
-                .Where(s => s.Gender != Fm27Editor.Core.Offsets.Gender.Women && s.Club?.Gender != Fm27Editor.Core.Offsets.Gender.Women)
-                .ToArray()
-            : [];
-    }
-
-    IReadOnlyList<ClubEntry> ClubTargets()
-    {
-        if (chosenClubs is not null) return chosenClubs;
-        var shown = snapShownClubs ?? host.MassEditClubs;
-        if (shown.Count > 0) return shown;
-        if (cachedClubs is not null) return cachedClubs;
-        return backend.State.Status == ConnectionStatus.Connected
-            ? cachedClubs = backend.Session.LoadClubs(PlayerTargets()).Where(c => c.Gender != Fm27Editor.Core.Offsets.Gender.Women).ToArray()
-            : [];
-    }
-
-    IReadOnlyList<NationRecord> NationTargets()
-    {
-        if (chosenNations is not null) return chosenNations;
-        var shown = snapShownNations ?? host.MassEditNations;
-        if (shown.Count > 0) return shown;
-        if (cachedNations is not null) return cachedNations;
-        return backend.State.Status == ConnectionStatus.Connected ? cachedNations = backend.Session.Nations.LoadAll().ToArray() : [];
-    }
-
     void UpdateTarget()
     {
         if (backend.State.Status != ConnectionStatus.Connected)
@@ -837,32 +803,10 @@ internal sealed partial class MassEditWindow : Window
             MarkDirty();
             return;
         }
-        bool available = Scope switch
-        {
-            "Player" => host.MassEditPlayers.Count > 0 || cachedPlayers is not null,
-            "Coach" => host.MassEditStaff.Count > 0 || cachedStaff is not null,
-            "Club" => host.MassEditClubs.Count > 0 || cachedClubs is not null,
-            _ => host.MassEditNations.Count > 0 || cachedNations is not null,
-        };
-        if (available) { ShowTargetCount(TargetCount()); MarkDirty(); return; }
-        // Nothing is loaded yet: counting the targets reads the whole list from the game, so it runs in the
-        // background and only the newest scope's count is shown.
-        int version = ++targetVersion;
-        string loadingScope = Scope;
-        target.Text = Loc.S("Counting…");
-        snapShownPlayers = host.MassEditPlayers; snapShownStaff = host.MassEditStaff;
-        snapShownClubs = host.MassEditClubs; snapShownNations = host.MassEditNations;
-        _ = Task.Run(TargetCount).ContinueWith(task =>
-            Avalonia.Threading.Dispatcher.UIThread.Post(() =>
-            {
-                ClearPlanSnapshot();
-                if (version != targetVersion || Scope != loadingScope || task.IsFaulted) return;
-                ShowTargetCount(task.Result);
-                MarkDirty();
-            }));
+        ShowTargetCount(TargetCount());
+        target.Text += Loc.T(" · filtered at opening", " · theo bộ lọc lúc mở");
+        MarkDirty();
     }
-
-    int targetVersion;
 
     int TargetCount() => Scope switch
     {
@@ -894,13 +838,13 @@ internal sealed partial class MassEditWindow : Window
 
     void MarkDirty()
     {
-        int changed = fields.Count(f => f.ModeIndex != ModeNone) + presetAll.Count(c => c.IsChecked == true) + presetTu.Count(c => c.IsChecked == true) + moveStates.Count(s => s != 0);
+        int changed = (playerMatch?.IsChecked == true ? 1 : 0) + (coachMatch?.IsChecked == true ? 1 : 0) + fields.Count(f => f.ModeIndex != ModeNone) + presetAll.Count(c => c.IsChecked == true) + presetTu.Count(c => c.IsChecked == true) + moveStates.Count(s => s != 0);
         if (contractType?.SelectedIndex > 0 || contractStatus?.SelectedIndex > 0) changed++;
         if (clauseType?.SelectedIndex > 0 || removeClause?.IsChecked == true) changed++;
         if (injuryClear?.IsChecked == true) changed++;
         if (injuryType?.SelectedIndex > 0) changed++;
         status.Text = changed == 0 ? Loc.S("No changes set") : Loc.F("{0:N0} change(s) set", changed);
-        apply.IsEnabled = changed > 0 && backend.State.Status == ConnectionStatus.Connected;
+        apply.IsEnabled = !reviewing && changed > 0 && backend.State.Status == ConnectionStatus.Connected;
     }
 
     void Clear()
@@ -909,7 +853,8 @@ internal sealed partial class MassEditWindow : Window
         foreach (var box in presetAll) box.IsChecked = false;
         foreach (var box in presetTu) box.IsChecked = false;
         for (int i = 0; i < moveBoxes.Count; i++) { moveStates[i] = 0; moveBoxes[i].IsChecked = null; }
-        foreach (var box in matchCaToPa) box.IsChecked = false;
+        if (playerMatch != null) playerMatch.IsChecked = false;
+        if (coachMatch != null) coachMatch.IsChecked = false;
         if (contractType is not null) contractType.SelectedIndex = 0;
         if (contractStatus is not null) contractStatus.SelectedIndex = 0;
         if (clauseType is not null) clauseType.SelectedIndex = 0;

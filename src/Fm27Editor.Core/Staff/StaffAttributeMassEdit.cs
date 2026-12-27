@@ -32,10 +32,17 @@ public static class StaffAttributeMassEdit
 
     static void Write(StaffAttributeMassChange change, StaffRepository repository, StaffWriter writer, byte expected, byte value, Action? onWritten)
     {
-        var current = repository.Reload(change.Staff.Address);
+        var current = repository.ReloadSame(change.Staff);
         if (current is null || current.Id != change.Staff.Id || current.StaffAddress != change.Staff.StaffAddress)
             throw new StaleObjectException("Staff member changed since the batch was prepared");
-        writer.SetAttributeRaw(current, change.Field, expected, value);
+        writer.ApplyPage(current, (staged, _) =>
+        {
+            staged.SetAttributeRaw(current, change.Field, expected, value);
+        }, fresh =>
+        {
+            if (writer.ReadAttributeRaw(fresh, change.Field) != value)
+                throw new StaleObjectException($"Staff field verification failed: {change.Field}");
+        });
         onWritten?.Invoke();
     }
 }

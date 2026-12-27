@@ -8,7 +8,11 @@ namespace Fm27Editor.Core.Staff;
 
 public sealed record FreeStaffSigningPlan(StaffRecord Staff, ClubEntry To, ulong Team, byte Job, int Wage, DateOnly Today, DateOnly Expiry,
     ulong Root, int OfferId, int Serial, FutureTransferVectorSnapshot Department, FutureTransferVectorSnapshot? PersonIds,
-    FutureTransferVectorSnapshot? PersonOffers, IReadOnlyList<PlannedWrite> Guards);
+    FutureTransferVectorSnapshot? PersonOffers, IReadOnlyList<PlannedWrite> Guards, FutureTransferVectorSnapshot Offers)
+{
+    internal ulong Post { get; init; }
+    internal ulong Senior { get; init; }
+}
 
 /// <summary>
 /// Gives a free-agent staff member a club job the way FM27's own In-Game Editor does ("Move to my club" / "Move to other
@@ -16,7 +20,7 @@ public sealed record FreeStaffSigningPlan(StaffRecord Staff, ClubEntry To, ulong
 /// Fonsalas → Man City Physio). The game writes:
 /// <list type="bullet">
 /// <item>a 200-byte contract (person, first team, wage, job, start and signed dates today, expiry) on <c>person+0xA8</c>;</item>
-/// <item>a finished transfer offer (status 0x14, no seller, no fee) in the first empty slot of the game's offer list, its ID
+/// <item>a finished transfer offer (status 0x14, no seller, no fee) in the first empty slot or appended to the game's offer list, its ID
 /// being that slot's index, and the offer serial counter raised by one;</item>
 /// <item>the offer ID on the person's ID vector (<c>+0x98</c>) and a 72-byte link record on the person's offer vector
 /// (<c>+0xA0</c>), as for players (<c>player+0x320/+0x328</c>);</item>
@@ -40,12 +44,19 @@ public sealed class FreeStaffSigning(IProcessMemory memory, OffsetProfile profil
         ulong person = staffAddress + (ulong)s.JobPersonAnchor;
         return (
             person,
-            person + (ulong)(po.PlayerIds - rel.PlayerPerson),
-            person + (ulong)(fo.PlayerOffers - rel.PlayerPerson),
-            person + (ulong)(joinedAt - rel.PlayerPerson));
+            staffAddress + checked((ulong)(s.JobPersonAnchor + po.PlayerIds - rel.PlayerPerson)),
+            staffAddress + checked((ulong)(s.JobPersonAnchor + fo.PlayerOffers - rel.PlayerPerson)),
+            staffAddress + checked((ulong)(s.JobPersonAnchor + joinedAt - rel.PlayerPerson)));
     }
 
     public FreeStaffSigningPlan Plan(StaffRecord staff, ClubEntry to, byte job, int wage, DateOnly today, DateOnly expiry)
+        => PlanContract(staff, to, job, wage, today, expiry, 0);
+
+    public FreeStaffSigningPlan PlanPosition(StaffRecord staff, ClubEntry to, StaffMoveService.Squad squad,
+        byte job, int wage, DateOnly today, DateOnly expiry) => PlanContract(staff, to, job, wage, today, expiry, 0, squad);
+
+    internal FreeStaffSigningPlan PlanContract(StaffRecord staff, ClubEntry to, byte job, int wage, DateOnly today, DateOnly expiry, ulong existing,
+        StaffMoveService.Squad? selected = null)
     {
         var S = profile.Staff ?? throw new InvalidOperationException("No staff offsets");
         var C = profile.Contract ?? throw new InvalidOperationException("No contract offsets");
@@ -54,7 +65,8 @@ public sealed class FreeStaffSigning(IProcessMemory memory, OffsetProfile profil
         var po = profile.Proposals ?? throw new InvalidOperationException("No offer offsets");
         var fo = profile.FutureTransfers ?? throw new InvalidOperationException("No future-transfer offsets");
         var rel = profile.Relations ?? throw new InvalidOperationException("No person offsets");
-        if (!StaffMoveService.SupportedJobs.Contains(job)) throw new InvalidOperationException("That role cannot be given");
+        if (!(existing != 0 && job == 16) && !(selected != null && job is 10 or 16) && !StaffMoveService.DepartmentJobs.Contains(job))
+            throw new InvalidOperationException("That role cannot be given");
         if (wage < 0) throw new ArgumentOutOfRangeException(nameof(wage), "Wage cannot be negative");
         if (expiry <= today) throw new ArgumentException("The contract must end after today", nameof(expiry));
         if (staff.Kind.Manager || staff.Kind.StaffPart != S.Kinds[0].StaffPart) throw new InvalidOperationException("Human managers and unusual staff objects cannot be moved");
@@ -69,13 +81,27 @@ public sealed class FreeStaffSigning(IProcessMemory memory, OffsetProfile profil
             throw new StaleObjectException("Staff identity changed");
         Guard(staff.StaffAddress, 8, "staff vtable");
         if (!S.DirectStaffVector) Guard(staff.Address, 8, "person vtable");
-        if (Pointer(staff.Address + (ulong)S.Job, "staff contract") != 0)
+        if (Pointer(staff.Address + (ulong)S.Job, "staff contract") != existing)
             throw new InvalidOperationException($"{staff.DisplayName} already has a job; use the normal move");
 
         if (to.Id is not > 0 || Pointer(to.Address, "club vtable") != moduleBase + K.ClubVtableRva) throw new StaleObjectException("Club changed");
         GenderGuard.EnsureMenClub(memory, profile, to.Address);
-        var first = to.FirstTeam ?? throw new InvalidOperationException($"{to.DisplayName} has no first team");
-        if (Pointer(first.Address, "team vtable") != moduleBase + T.VtableRva || Pointer(first.Address + (ulong)C.TeamClub, "team club") != to.Address)
+        ulong senior = to.FirstTeam?.Address ?? 0, post = 0;
+        if (selected != null)
+        {
+            var teams = FutureTransferVectorSnapshot.Capture(memory, to.Address + (ulong)K.Lists!.Teams, 8, 128);
+            guards.AddRange(teams.Guards);
+            if (selected.Index < 0 || selected.Index >= teams.Count || selected.First != (selected.Index == 0) ||
+                BitConverter.ToUInt64(teams.Items, selected.Index * 8) != selected.Address) throw new StaleObjectException("Club team changed");
+            senior = BitConverter.ToUInt64(teams.Items);
+            if (!selected.First && job is 10 or 38 or 44 or 62 or 64 or 86 or 88) throw new InvalidOperationException("Club-wide role");
+            if (job == 10) post = to.Address + (ulong)(S.ClubFootballDirector ?? throw new InvalidOperationException("Director slot unavailable"));
+            if (job == 16) post = selected.Address + (ulong)(S.Allowances?.TeamManager ?? throw new InvalidOperationException("Manager slot unavailable"));
+            if (post != 0 && Pointer(post, "staff post") != 0) throw new InvalidOperationException("Position occupied");
+        }
+        ulong team = selected?.Address ?? senior;
+        if (senior == 0 || Pointer(senior, "team vtable") != moduleBase + T.VtableRva || Pointer(senior + (ulong)C.TeamClub, "team club") != to.Address ||
+            Pointer(team, "team vtable") != moduleBase + T.VtableRva || Pointer(team + (ulong)C.TeamClub, "team club") != to.Address)
             throw new StaleObjectException("Team changed");
 
         int at = StaffMoveService.DepartmentOf(job) switch { "Medical" => K.MedicalStaff, "Scouting" => K.ScoutingStaff, _ => K.CoachingStaff }
@@ -85,6 +111,8 @@ public sealed class FreeStaffSigning(IProcessMemory memory, OffsetProfile profil
 
         ulong root = Pointer(moduleBase + po.ListRootRva, "offer root");
         if (root == 0) throw new StaleObjectException("Offer root missing");
+        if (po.ListIsIndexed && (po.ManagerVtable is not { } expected || Pointer(root, "offer manager vtable") != moduleBase + expected))
+            throw new StaleObjectException("Offer manager vtable changed");
         int serial = BitConverter.ToInt32(Guard(root + (ulong)po.OfferSerial, 4, "offer serial"));
         if (serial < 0 || serial == int.MaxValue) throw new StaleObjectException("Invalid offer serial");
         if (po.ChangedFlag is { } cf) Guard(root + (ulong)cf, 1, "offer changed flag");
@@ -92,7 +120,9 @@ public sealed class FreeStaffSigning(IProcessMemory memory, OffsetProfile profil
         guards.AddRange(offers.Guards);
         // The game puts the new offer in the first empty slot; its ID is the slot index (IDs 132-134 in the traces).
         int slot = offers.IndexOf(x => BitConverter.ToUInt64(x) == 0);
-        if (slot < 0) throw new InvalidOperationException("The game's offer list has no free slot");
+        // Staff and player signings publish to the same indexed list. Preserve every existing ID.
+        if (slot < 0) slot = offers.Count;
+        if (slot >= MaxOffers) throw new InvalidOperationException("The game's offer list reached the supported limit");
 
         var slots = PersonSlots(staff.Address, S, C, po, fo, rel);
         ulong ids = Pointer(slots.Ids, "person offer IDs");
@@ -101,12 +131,21 @@ public sealed class FreeStaffSigning(IProcessMemory memory, OffsetProfile profil
         var personOffers = links == 0 ? null : FutureTransferVectorSnapshot.Capture(memory, links, 8, MaxPersonOffers);
         Guard(slots.Joined, 4, "joined date");
         if (S.JobPersonAnchor == 0) Guard(slots.Person + PersonCleared, 4, "person field +0x18");
-        return new(staff, to, first.Address, job, wage, today, expiry, root, slot, serial, department, personIds, personOffers, guards);
+        return new(staff, to, team, job, wage, today, expiry, root, slot, serial, department, personIds, personOffers, guards, offers)
+            { Post = post, Senior = senior };
     }
 
     public void Apply(FreeStaffSigningPlan plan, Func<int, ulong> allocate)
     {
+        var staged = Stage(plan, allocate, 0, 0);
+        FutureTransferTransaction.Apply(memory, staged.Guards, staged.Writes);
+    }
+
+    internal (List<PlannedWrite> Guards, List<PlannedWrite> Writes, ulong Contract) Stage(
+        FreeStaffSigningPlan plan, Func<int, ulong> allocate, ulong existing, ulong sellerTeam)
+    {
         var C = profile.Contract!; var S = profile.Staff!; var po = profile.Proposals!; var fo = profile.FutureTransfers!; var rel = profile.Relations!;
+        plan.Offers.Validate(memory);
         var guards = new List<PlannedWrite>(plan.Guards);
         foreach (var v in new[] { plan.Department, plan.PersonIds, plan.PersonOffers })
             if (v is not null) { v.Validate(memory); guards.AddRange(v.Guards); }
@@ -130,24 +169,39 @@ public sealed class FreeStaffSigning(IProcessMemory memory, OffsetProfile profil
         }
 
         var slots = PersonSlots(plan.Staff.Address, S, C, po, fo, rel);
-        ulong contract = Fresh(Contract(moduleBase + C.ContractVtableRva, slots.Person, plan.Team, plan.Wage, plan.Job, plan.Today, plan.Expiry), "staff contract");
-        ulong offer = Fresh(Offer(moduleBase + po.TransferVtable, slots.Person, plan.Team, plan.OfferId, plan.Serial, plan.Today), "offer");
+        var terms = Contract(moduleBase + C.ContractVtableRva, slots.Person, plan.Team, plan.Wage, plan.Job, plan.Today, plan.Expiry);
+        if (plan.Senior != 0) Put64(terms, C.SeniorTeam!.Value, plan.Senior);
+        var record = Offer(moduleBase + po.TransferVtable, slots.Person, plan.Team, plan.OfferId, plan.Serial, plan.Today);
+        if (existing != 0)
+        {
+            // Steam IGE, PSG to Arsenal. The finished offer retains the former team.
+            terms[0x5A] = 0x56;
+            Put64(record, 0x50, sellerTeam);
+        }
+        ulong contract = Fresh(terms, "staff contract");
+        ulong offer = Fresh(record, "offer");
         ulong link = Fresh(Link(plan.OfferId), "offer link");
-        Append(plan.Department, BitConverter.GetBytes(plan.Staff.StaffAddress));
+        if (plan.Post != 0) publish.Add(new(plan.Post, new byte[8], BitConverter.GetBytes(plan.Staff.StaffAddress), "staff post"));
+        if (existing == 0 && (plan.Post == 0 || plan.Team != plan.Senior)) Append(plan.Department, BitConverter.GetBytes(plan.Staff.StaffAddress));
         PersonVector(slots.Ids, plan.PersonIds, BitConverter.GetBytes(plan.OfferId));
         PersonVector(slots.Offers, plan.PersonOffers, BitConverter.GetBytes(link));
-        ulong slotAddress = memory.ReadUInt64(plan.Root + (ulong)po.ListOffset) + (ulong)plan.OfferId * 8;
-        publish.Add(new(slotAddress, new byte[8], BitConverter.GetBytes(offer), "offer slot"));
+        if (plan.OfferId == plan.Offers.Count)
+            Append(plan.Offers, BitConverter.GetBytes(offer));
+        else
+        {
+            ulong slotAddress = memory.ReadUInt64(plan.Root + (ulong)po.ListOffset) + (ulong)plan.OfferId * 8;
+            publish.Add(new(slotAddress, new byte[8], BitConverter.GetBytes(offer), "offer slot"));
+        }
         publish.Add(new(plan.Root + (ulong)po.OfferSerial, BitConverter.GetBytes(plan.Serial), BitConverter.GetBytes(plan.Serial + 1), "offer serial"));
         publish.Add(new(slots.Joined, memory.Read(slots.Joined, 4), FlaggedDate(plan.Today), "joined date"));
-        if (S.JobPersonAnchor == 0)
+        if (existing == 0 && S.JobPersonAnchor == 0)
         {
             var cleared = memory.Read(slots.Person + PersonCleared, 4);
             if (cleared.Any(b => b != 0)) publish.Add(new(slots.Person + PersonCleared, cleared, new byte[4], "person field +0x18"));
         }
         // The contract pointer goes last: until then the staff member is still a free agent to the game.
-        publish.Add(new(plan.Staff.Address + (ulong)S.Job, new byte[8], BitConverter.GetBytes(contract), "staff contract"));
-        FutureTransferTransaction.Apply(memory, guards, [.. scratch, .. publish]);
+        publish.Add(new(plan.Staff.Address + (ulong)S.Job, BitConverter.GetBytes(existing), BitConverter.GetBytes(contract), "staff contract"));
+        return (guards, [.. scratch, .. publish], contract);
     }
 
     /// <summary>

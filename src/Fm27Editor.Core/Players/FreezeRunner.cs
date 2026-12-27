@@ -126,6 +126,76 @@ public sealed class FreezeRunner
 
     public void RemoveClub(int id) { CheckSave(); clubs.RemoveAll(c => c.Id == id); Persist(); }
 
+    /// <summary>Accept only the restored fields before the next timer tick. Persist once for an entire Undo All.</summary>
+    public void AcceptUndo(IEnumerable<History.ChangeEntry> entries)
+    {
+        if (players.Count == 0 && staff.Count == 0 && clubs.Count == 0) return;
+        CheckSave();
+        if (AdoptRestored(entries, players, staff, clubs, session.Memory, session.Profile, session.ModuleBase)) Persist();
+    }
+
+    internal static bool AdoptRestored(IEnumerable<History.ChangeEntry> entries, IReadOnlyList<FrozenPlayer> players,
+        IReadOnlyList<FrozenStaff> staff, IList<ClubBalanceFreezer> clubs, IProcessMemory memory, Offsets.OffsetProfile profile, ulong moduleBase)
+    {
+        // Index ranges once, even if several successive saves restored the same field.
+        var ranges = entries.Select(e => (Start: e.Address, End: checked(e.Address + (ulong)e.Before.Length))).ToArray();
+        Array.Sort(ranges, static (a, b) => a.Start.CompareTo(b.Start));
+        for (int i = 1; i < ranges.Length; i++) ranges[i].End = Math.Max(ranges[i].End, ranges[i - 1].End);
+        bool Touched(ulong address)
+        {
+            int lo = 0, hi = ranges.Length;
+            while (lo < hi)
+            {
+                int mid = lo + (hi - lo) / 2;
+                if (ranges[mid].Start <= address) lo = mid + 1;
+                else hi = mid;
+            }
+            return lo > 0 && address < ranges[lo - 1].End;
+        }
+
+        bool changed = false;
+        var repository = new PlayerRepository(memory, profile, moduleBase);
+        foreach (var frozen in players)
+        {
+            PlayerRecord? current = null;
+            foreach (var field in frozen.Fields.ToArray())
+            {
+                int offset = profile.Attributes[field.Attribute];
+                if (!profile.PlayerVtableRvas.Any(vt => Touched(frozen.Address + (ulong)profile.PlayerOffset(vt, offset)))) continue;
+                current ??= repository.Reload(frozen.Address) ?? throw new StaleObjectException("Frozen player changed");
+                if (Touched(current.Address + (ulong)profile.PlayerOffset(current.VtableRva, offset)))
+                    changed |= frozen.AcceptEdit(current, field.Attribute);
+            }
+        }
+        if (profile.Staff is { } layout)
+        {
+            var records = new StaffRepository(memory, profile, moduleBase);
+            foreach (var frozen in staff)
+            {
+                bool ability = frozen.CurrentAbility.HasValue && Touched(frozen.StaffAddress + (ulong)layout.CurrentAbility);
+                var fields = frozen.Fields.Where(f => Touched(frozen.StaffAddress + (ulong)layout.Attributes[f.Attribute].Offset)).ToArray();
+                if (!ability && fields.Length == 0) continue;
+                var current = records.Reload(frozen.Address);
+                if (current == null || current.Id != frozen.Id || current.StaffAddress != frozen.StaffAddress)
+                    throw new StaleObjectException("Frozen staff changed");
+                if (ability) changed |= frozen.AcceptAbilityEdit(current);
+                foreach (var field in fields) changed |= frozen.AcceptEdit(current, field.Attribute);
+            }
+        }
+        var access = new ClubFieldAccess(memory, profile, moduleBase);
+        for (int i = 0; i < clubs.Count; i++)
+        {
+            var club = clubs[i];
+            if (access.AddressOf(club.Address, ClubField.Balance) is not { } at || !Touched(at)) continue;
+            if (profile.Club?.Id is not { } id || BitConverter.ToInt32(memory.Read(club.Address + (ulong)id, 4)) != club.Id)
+                throw new StaleObjectException("Frozen club changed");
+            var balance = access.Read(club.Address, ClubField.Balance) ?? throw new StaleObjectException("Club balance is not readable");
+            clubs[i] = new ClubBalanceFreezer(club.Id, club.Address, balance, club.Mode);
+            changed = true;
+        }
+        return changed;
+    }
+
     /// <summary>Applies one pass. Any changed save or object stops the pass with a visible error.</summary>
     public int Tick()
     {

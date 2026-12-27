@@ -17,6 +17,37 @@ public class ChangeJournalTests
 
     public ChangeJournalTests() => _m.Map(At, 0x100);
 
+    [Fact]
+    public void Same_name_different_people_and_other_sessions_cannot_share_undo()
+    {
+        using (_j.Begin("Player", "Alex", "Page save", target: 1)) Write(At, 11);
+        using (_j.Begin("Player", "Alex", "Page save", target: 2)) Write(At + 1, 12);
+        Assert.Equal(2, _j.Groups.Count);
+        var unrelated = new ChangeJournal();
+        Assert.False(unrelated.Undo(_j.Groups[0].Entries.Single(), _m, out _));
+        Assert.Single(unrelated.Undo(_j.Groups[1], _m).Errors);
+        Assert.Equal(new byte[] { 11, 12 }, _m.Read(At, 2));
+        Assert.Empty(_j.Undo(_j.Groups[1], _m).Errors);
+        Assert.Equal(new byte[] { 11, 0 }, _m.Read(At, 2));
+    }
+
+    [Fact]
+    public void Separate_reviews_and_a_game_side_change_are_never_merged()
+    {
+        using (_j.Begin("Mass edit", "Player", "Age")) Write(At, 19);
+        using (_j.Begin("Mass edit", "Player", "Age")) Write(At, 21);
+        Assert.Equal(2, _j.Groups.Count);
+        Assert.Empty(_j.Undo(_j.Groups[1], _m).Errors);
+        Assert.Equal(19, _m.Read(At, 1)[0]);
+
+        using (_j.Begin("Player", "A", "Page save")) Write(At, 15);
+        Assert.True(_m.TryWrite(At, [12]));
+        using (_j.Begin("Player", "A", "Page save")) Write(At, 18);
+        Assert.Equal(4, _j.Groups.Count);
+        Assert.Empty(_j.Undo(_j.Groups[3], _m).Errors);
+        Assert.Equal(12, _m.Read(At, 1)[0]);
+    }
+
     void Write(ulong address, params byte[] value)
     {
         var before = _m.Read(address, value.Length);
@@ -233,5 +264,177 @@ public class ChangeJournalTests
     {
         using (_j.Begin("Other", "x", "Page save")) Write(At + 0x10, 1, 2, 3, 4);
         Assert.Equal($"0x{At + 0x10:X} (4 bytes)", _j.Groups[0].Entries[0].Name);
+    }
+
+    [Fact]
+    public void Display_label_does_not_replace_the_writer_guard()
+    {
+        using (_j.Begin("Player", "A", "Edit", (_, _) => new ChangeLabel("Pace")))
+        using (ChangeContext.Describe(new ChangeLabel("Raw", ValidateUndo: m =>
+        {
+            if (m.ReadUInt64(At + 16) != 0) throw new InvalidOperationException("Wrong player");
+        }))) Write(At, 75);
+        var group = Assert.Single(_j.Groups);
+        Assert.Equal("Pace", group.Entries.Single().Name);
+        Assert.True(_m.TryWrite(At + 16, [9]));
+        Assert.Single(_j.Undo(group, _m).Errors);
+        Assert.False(_j.Undo(group.Entries.Single(), _m, out _));
+        Assert.Equal(75, _m.Read(At, 1)[0]);
+    }
+
+    [Fact]
+    public void Overlapping_changes_and_guarded_dependencies_restore_in_reverse_order()
+    {
+        using (_j.Begin("Club", "A", "Edit"))
+        {
+            using (ChangeContext.Describe(new ChangeLabel("First", ValidateUndo: m =>
+            {
+                if (m.Read(At + 5, 1)[0] != 0) throw new InvalidOperationException();
+            }))) Write(At, 11, 12);
+            Write(At + 1, 21, 22);
+            Write(At + 5, 31);
+        }
+        Assert.Equal(3, _j.Undo(_j.Groups.Single(), _m).Restored);
+        Assert.Equal(new byte[6], _m.Read(At, 6));
+    }
+
+    [Fact]
+    public void Disjoint_fields_can_still_depend_on_a_previously_undone_pointer()
+    {
+        using (_j.Begin("Club", "A", "Edit"))
+        {
+            using (ChangeContext.Describe(new ChangeLabel("First", ValidateUndo: m =>
+            {
+                if (m.ReadUInt64(At + 8) != 0) throw new InvalidOperationException();
+            }))) Write(At, 44);
+            Write(At + 12, 22);
+        }
+        Assert.Equal(2, _j.Undo(_j.Groups.Single(), _m).Restored);
+        Assert.Equal(new byte[16], _m.Read(At, 16));
+    }
+
+    sealed class TrackingMemory(IProcessMemory inner) : IProcessMemory
+    {
+        public int Reads, Writes;
+        public Action? AfterWrite;
+        public bool TryRead(ulong at, Span<byte> bytes) { Reads++; return inner.TryRead(at, bytes); }
+        public bool TryWrite(ulong at, ReadOnlySpan<byte> bytes)
+        {
+            Writes++;
+            bool result = inner.TryWrite(at, bytes);
+            AfterWrite?.Invoke();
+            return result;
+        }
+    }
+
+    [Fact]
+    public void Recheck_next_owner_after_the_game_changes_it_during_undo()
+    {
+        using (_j.Begin("Mass edit", "Players", "Age"))
+        {
+            using (ChangeContext.Describe(new ChangeLabel("A", ValidateUndo: m =>
+            {
+                if (m.ReadUInt64(At + 24) != 0) throw new InvalidOperationException();
+            }))) Write(At, 19);
+            Write(At + 8, 21);
+        }
+        var changed = new TrackingMemory(_m) { AfterWrite = () => _m.TryWrite(At + 24, [9]) };
+        var group = _j.Groups.Single();
+        Assert.Single(_j.Undo(group, changed).Errors);
+        Assert.Equal(19, _m.Read(At, 1)[0]);
+        Assert.Equal(21, _m.Read(At + 8, 1)[0]);
+        Assert.All(group.Entries, e => Assert.False(e.Undone));
+    }
+
+    [Fact]
+    public void Large_guarded_undo_bounds_reads_and_checks_every_restored_value()
+    {
+        const int count = 10000;
+        var data = _m.Map(At + 4096, count * 32);
+        using (_j.Begin("Mass edit", "Players", "Pace"))
+            for (int i = 0; i < count; i++)
+            {
+                ulong address = At + 4096 + (ulong)i * 32;
+                int id = i + 1;
+                BitConverter.TryWriteBytes(data.AsSpan(i * 32), (long)id);
+                data[i * 32 + 20] = 75;
+                using var name = ChangeContext.Describe(new ChangeLabel("Player", ValidateUndo: m =>
+                {
+                    if (m.ReadUInt64(address) != (ulong)id || m.ReadUInt64(address + 8) != 0)
+                        throw new InvalidOperationException();
+                }));
+                _j.Record(address + 20, [66], [75]);
+            }
+        var tracked = new TrackingMemory(_m);
+        Assert.Equal(count, _j.Undo(_j.Groups.Single(), tracked).Restored);
+        Assert.Equal(count, tracked.Writes);
+        Assert.InRange(tracked.Reads, 1, 8 * count);
+        for (int i = 0; i < count; i++) Assert.Equal(66, data[i * 32 + 20]);
+    }
+
+    [Fact]
+    public void Undo_all_uses_confirmed_revision_counts_fields_and_notifies_once()
+    {
+        using (_j.Begin("Club", "A", "Edit")) Write(At, 4);
+        var old = _j.ReviewUndo();
+        using (_j.Begin("Club", "B", "Edit")) { Write(At + 8, 1); Write(At + 12, 2); }
+        using (_j.Begin("Club", "C", "Edit")) Write(At, 7);
+        Assert.Throws<Players.StaleObjectException>(() => _j.UndoAll(old.Revision, _m));
+        Assert.Equal(7, _m.Read(At, 1)[0]);
+        Assert.True(_m.TryWrite(At + 8, [99]));
+        int notifications = 0;
+        _j.Changed += () => notifications++;
+        var review = _j.ReviewUndo();
+        Assert.Equal(4, review.Pending);
+        var undo = _j.UndoAll(review.Revision, _m);
+        Assert.Equal(2, undo.Restored);
+        Assert.Equal(2, undo.Refused);
+        Assert.Contains("B", undo.Error);
+        Assert.Equal(0, _m.Read(At, 1)[0]);
+        Assert.Equal(2, _m.Read(At + 12, 1)[0]);
+        Assert.Equal(1, notifications);
+        Assert.Equal(2, _j.ReviewUndo().Pending);
+    }
+
+    [Fact]
+    public void Stop_between_groups_never_leaves_half_a_group_undone()
+    {
+        using (_j.Begin("Club", "A", "Edit")) Write(At, 4);
+        using (_j.Begin("Club", "B", "Edit")) { Write(At + 8, 1); Write(At + 12, 2); }
+        using var stop = new CancellationTokenSource();
+        var memory = new TrackingMemory(_m) { AfterWrite = stop.Cancel };
+        var undo = _j.UndoAll(_j.ReviewUndo().Revision, memory, stop.Token);
+        Assert.Equal(2, undo.Restored);
+        Assert.Equal(0, undo.Refused);
+        Assert.Equal(1, _j.ReviewUndo().Pending);
+        Assert.Equal(4, _m.Read(At, 1)[0]);
+        Assert.Equal(0, _m.Read(At + 8, 1)[0]);
+        Assert.Equal(0, _m.Read(At + 12, 1)[0]);
+    }
+
+    [Fact]
+    public void Failed_write_stops_undo_all_before_older_groups_and_preserves_their_pending_state()
+    {
+        using (_j.Begin("Squad Preset", "Players", "Fitness")) Write(At, 3);
+        using (_j.Begin("Squad Preset", "Players", "Fitness")) Write(At + 8, 7, 6);
+        Assert.Equal(2, _j.Groups.Count);
+        var fault = new WriteFaultMemory(_m) { Failure = 1 };
+        var undo = _j.UndoAll(_j.Revision, fault);
+        Assert.Equal(0, undo.Restored);
+        Assert.Equal(1, undo.Refused);
+        Assert.Equal(2, _j.ReviewUndo().Pending);
+        Assert.Equal(3, _m.Read(At, 1)[0]);
+        Assert.Equal(new byte[] { 7, 6 }, _m.Read(At + 8, 2));
+    }
+
+    [Fact]
+    public void Merged_page_changes_after_confirmation_are_not_undone()
+    {
+        using (_j.Begin("Club", "A", "Edit")) Write(At, 4);
+        var group = _j.Groups.Single();
+        long revision = _j.Revision;
+        using (_j.Begin("Club", "A", "Edit")) Write(At, 6);
+        Assert.Single(_j.Undo(group, _m, revision).Errors);
+        Assert.Equal(6, _m.Read(At, 1)[0]);
     }
 }

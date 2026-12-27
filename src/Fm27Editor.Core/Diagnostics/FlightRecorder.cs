@@ -18,6 +18,10 @@ public sealed class FlightRecorder : IDisposable
     readonly object _gate = new();
     readonly StreamWriter _writer;
     long _bytes;
+    StreamWriter? _tail;
+    int _tailBytes;
+    const int TailLimit = 512 * 1024;
+    public static string TailPath(string log) => log + ".recent";
     bool _truncated, _closed;
 
     public string Directory { get; }
@@ -62,22 +66,42 @@ public sealed class FlightRecorder : IDisposable
             try
             {
                 string line = $"{DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture)} {category,-8} {Redact(text).ReplaceLineEndings(" | ")}";
-                if (_bytes + line.Length > MaxBytesPerSession)
+                int size = Encoding.UTF8.GetByteCount(line) + 2;
+                if (_truncated || _bytes + size > MaxBytesPerSession)
                 {
-                    if (_truncated) return;
-                    _truncated = true;
-                    line = $"{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss.fff} log      size limit reached; later lines are not recorded";
+                    if (!_truncated)
+                    {
+                        _truncated = true;
+                        _writer.WriteLine($"{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss.fff} log      size limit reached; recent events continue in the rolling log");
+                    }
+                    // Keep the latest context even if a large batch filled the detailed write log.
+                    if (category == "write") return;
+                    if (_tail is null || _tailBytes + size > TailLimit)
+                    {
+                        _tail?.Dispose();
+                        _tail = null;
+                        var path = TailPath(Path);
+                        if (File.Exists(path)) File.Move(path, path + ".previous", true);
+                        _tail = new StreamWriter(new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.ReadWrite), new UTF8Encoding(false)) { AutoFlush = true };
+                        _tailBytes = 0;
+                    }
+                    if (line.Length > 8192) line = line[..8192];
+                    _tail.WriteLine(line);
+                    _tailBytes += Encoding.UTF8.GetByteCount(line) + 2;
+                    return;
                 }
                 _writer.WriteLine(line);
-                _bytes += line.Length + 2;
+                _bytes += size;
             }
-            catch (IOException) { }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         }
     }
 
     /// <summary>One write to the game's memory: the address (module-relative when it lies inside the module), the old and new bytes, and what was being written.</summary>
     public void Write(ulong address, byte[] before, byte[] after, ulong moduleBase, ulong moduleEnd, string? what)
     {
+        // Avoid formatting hex strings and redacting discarded writes after the session limit.
+        if (Volatile.Read(ref _truncated) || Volatile.Read(ref _closed)) return;
         string where = address >= moduleBase && address < moduleEnd ? $"module+0x{address - moduleBase:X}" : $"heap 0x{address:X}";
         Log("write", $"{where} len {after.Length} was {Hex(before)} now {Hex(after)}{(what is null ? "" : " : " + what)}");
     }
@@ -93,6 +117,7 @@ public sealed class FlightRecorder : IDisposable
             try { _writer.WriteLine($"{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss.fff} {"end",-8} {CleanExit}"); } catch (IOException) { }
             _closed = true;
             _writer.Dispose();
+            _tail?.Dispose();
         }
     }
 
@@ -128,7 +153,12 @@ public sealed class FlightRecorder : IDisposable
         try
         {
             var old = System.IO.Directory.EnumerateFiles(directory, FilePrefix + "*" + FileSuffix).OrderByDescending(f => f, StringComparer.Ordinal).Skip(KeptSessions).ToList();
-            foreach (var file in old.Where(f => !string.Equals(f, keep, StringComparison.OrdinalIgnoreCase))) File.Delete(file);
+            foreach (var file in old.Where(f => !string.Equals(f, keep, StringComparison.OrdinalIgnoreCase)))
+            {
+                File.Delete(file);
+                File.Delete(TailPath(file));
+                File.Delete(TailPath(file) + ".previous");
+            }
         }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }

@@ -37,6 +37,27 @@ public class StaffTests
         Convert.FromHexString("D495000026000600").CopyTo(j, 0x20); // Ferguson's record: board role 38, job 6 (Director)
     }
 
+    [Fact]
+    public void Staff_page_validates_all_fields_and_restores_exact_values_on_failed_readback()
+    {
+        var s = Assert.Single(Repo().LoadAll());
+        var writer = new StaffWriter(_w.Memory, _w.Profile, TestWorld.ModuleBase);
+        var before = _w.Bytes(Obj, 0x240);
+        Assert.Throws<StaleObjectException>(() => writer.ApplyPage(s, (staged, repo) =>
+        {
+            staged.SetAttribute(s, StaffAttribute.TacticalAttacking, 3);
+            staged.SetAbility(s, 150, 200);
+            Assert.Equal(3, repo.ReloadSame(s)!.Attribute(StaffAttribute.TacticalAttacking));
+            Assert.Equal(before, _w.Bytes(Obj, 0x240));
+        }, fresh =>
+        {
+            Assert.Equal(150, fresh.CurrentAbility);
+            Assert.Equal(200, fresh.PotentialAbility);
+            throw new StaleObjectException("simulated mismatch");
+        }));
+        Assert.Equal(before, _w.Bytes(Obj, 0x240));
+    }
+
     StaffRepository Repo() => new(_w.Memory, _w.Profile, TestWorld.ModuleBase);
 
     [Fact]

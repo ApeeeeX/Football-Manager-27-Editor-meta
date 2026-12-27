@@ -102,7 +102,7 @@ public sealed class EditorTests
     }
 
     [Fact]
-    public void DraftStopsWhenAnotherPendingFieldChangedInGame()
+    public void StaleSecondFieldLeavesTheWholeDraftPendingAndWritesNothing()
     {
         var (world, repo, edits, player) = Setup();
         var draft = new PlayerDraft(player);
@@ -110,13 +110,17 @@ public sealed class EditorTests
         draft.Stage(Crossing, 12);
         draft.Stage(pace, 16);
         Assert.True(world.Memory.TryWrite(TestWorld.Mainoo + 0x185, new byte[] { 75 }));
+        var writes = world.Memory.Writes;
         Assert.Throws<StaleObjectException>(() => draft.Save(edits));
-        Assert.Equal(60, world.Bytes(TestWorld.Mainoo + 0x15F, 1)[0]);
+        Assert.Equal(writes, world.Memory.Writes);
+        Assert.Equal(45, world.Bytes(TestWorld.Mainoo + 0x15F, 1)[0]);
         Assert.Equal(75, world.Bytes(TestWorld.Mainoo + 0x185, 1)[0]);
-        Assert.Equal(1, draft.Count);
+        Assert.Equal(2, draft.Count);
+        Assert.Equal(12, draft.Value(Crossing));
         var rebased = draft.Rebase(repo.Reload(player.Address)!);
         Assert.Equal(16, rebased.Value(pace));
-        Assert.Equal(1, rebased.Count);
+        Assert.Equal(2, rebased.Count);
+        Assert.Equal(12, rebased.Value(Crossing));
         Assert.Equal(75, world.Bytes(TestWorld.Mainoo + 0x185, 1)[0]);
     }
 

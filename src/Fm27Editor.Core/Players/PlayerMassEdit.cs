@@ -45,18 +45,23 @@ public static class PlayerMassEdit
 
     public static PlayerRecord Apply(PlayerMassChange change, PlayerRepository repository, PlayerWriter writer, Action? onWritten = null)
     {
-        var player = Current(change, repository, change.BeforeRaw);
-        writer.SetAttributeRaw(player, change.Attribute, change.AfterRaw);
+        // The writer checks the original identity and raw byte in the staged transaction.
+        // Only a caller supplying a different baseline needs an additional full reload.
+        var player = change.Player.Raw(change.Attribute) == change.BeforeRaw
+            ? change.Player : Current(change, repository, change.BeforeRaw);
+        var fresh = writer.ApplyVerified(player, repository, w => w.SetAttributeRaw(player, change.Attribute, change.AfterRaw),
+            p => p.Raw(change.Attribute) == change.AfterRaw, change.Attribute.ToString());
         onWritten?.Invoke();
-        return repository.Reload(player.Address) ?? throw new StaleObjectException("Player disappeared after writing");
+        return fresh;
     }
 
     public static PlayerRecord Undo(PlayerMassChange change, PlayerRepository repository, PlayerWriter writer, Action? onWritten = null)
     {
         var player = Current(change, repository, change.AfterRaw);
-        writer.SetAttributeRaw(player, change.Attribute, change.BeforeRaw);
+        var fresh = writer.ApplyVerified(player, repository, w => w.SetAttributeRaw(player, change.Attribute, change.BeforeRaw),
+            p => p.Raw(change.Attribute) == change.BeforeRaw, change.Attribute.ToString());
         onWritten?.Invoke();
-        return repository.Reload(player.Address) ?? throw new StaleObjectException("Player disappeared after undo");
+        return fresh;
     }
 
     static PlayerRecord Current(PlayerMassChange change, PlayerRepository repository, byte expected)

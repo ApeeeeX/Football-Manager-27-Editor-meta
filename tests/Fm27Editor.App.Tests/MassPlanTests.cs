@@ -4,6 +4,41 @@ namespace Fm27Editor.App.Tests;
 
 public class MassPlanTests
 {
+    sealed record Target(ulong Address, int Id, int Age);
+
+    [Theory]
+    [InlineData(2007, 1)]
+    [InlineData(2006, 0)]
+    public void A_shared_birthday_is_written_once_or_refused_on_conflict(int coachYear, int expected)
+    {
+        int writes = 0;
+        MassRow Birth(int year) => MassRow.Change("Alex", "Age", 33, 2026 - year, () => ++writes,
+            (123, new DateOnly(year, 2, 28)));
+        List<MassPlan> plans = [new("Player", 1, [Birth(2007)]), new("Coach", 1, [Birth(coachYear)])];
+        MassPlan.ResolveSharedBirths(plans, [123]);
+        Assert.Equal(expected, plans.Sum(p => p.Selected));
+        Assert.False(plans[1].Rows[0].CanApply);
+        Assert.NotEmpty(plans[1].Rows[0].Note);
+        foreach (var row in plans.SelectMany(p => p.Rows).Where(r => r.Include && r.CanApply))
+        {
+            Assert.True(row.SharedBirth);
+            row.Apply!();
+        }
+        Assert.Equal(expected, writes);
+    }
+
+    [Fact]
+    public void Review_refreshes_values_without_broadening_a_selection_or_reusing_an_address()
+    {
+        Target[] all = [new(1, 7, 19), new(2, 8, 29)];
+        IReadOnlyList<Target> Refresh(params Target[] rows) => MassEditWindow.RefreshTargets(rows, t => t.Address,
+            t => t.Id, at => all.Single(t => t.Address == at), () => all);
+        Assert.Empty(Refresh());
+        Assert.Equal(19, Assert.Single(Refresh(new Target(1, 7, 33))).Age);
+        Assert.Single(Refresh(Enumerable.Repeat(all[0], 1001).ToArray()));
+        Assert.Throws<Fm27Editor.Core.Players.StaleObjectException>(() => Refresh(new Target(1, 42, 19)));
+    }
+
     [Fact]
     public void The_summary_counts_targets_fields_and_only_the_changes_that_will_be_written()
     {

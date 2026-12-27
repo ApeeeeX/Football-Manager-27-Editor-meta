@@ -81,7 +81,11 @@ Its only network request is a single startup check for a newer release on GitHub
 ## Highlights
 
 ### Mass Edit (`Ctrl+M`)
-Change hundreds of players, staff, clubs or nations in one go using the same filters as Advanced Search. Pick **Set to** or **Change by** for each field, review every old → new line item (and untick anything you want to skip), and undo either the whole batch, per person, or per field.
+Choose the players, staff, clubs or nations to edit. Check the target count, choose **Set to** or **Change by**, then review the old and new values. Untick individual changes to leave them out. If the operation stops, check **History** for the changes already written. Undo the complete group while FM still holds the edited values.
+
+**Age** uses the date in the loaded game. Check both age and birth date in Review. A player-coach may have a single birth date shared by both profiles. Matching requests are combined. If two ages conflict, clear one request before reviewing again.
+
+If an earlier version wrote incorrect ages, use Undo while the original history is available or load a save from before the edit. Updating the app cannot recover lost birth dates.
 
 ### Coach Training Rating
 FM derives coaching stars from specialist attributes combined with **Determination**, **Authority** and **Motivating** (weighted twice). The editor mirrors FM's formula so star counts match the game:
@@ -179,7 +183,14 @@ Next:
 
 Not affiliated with or endorsed by Sports Interactive or SEGA. Football Manager is their trademark. Editing memory can corrupt a save, so keep backups and use a throwaway save for anything unsure. **No warranty, no liability:** provided "as is".
 
-If a save breaks or crashes, click the **bug icon** at the bottom right of the editor to create a diagnostic zip on your Desktop (your note, editor/game state, and write logs for the last 10 runs from `%LOCALAPPDATA%\Fm27Editor\logs`). No save file is included, nothing is uploaded automatically, and local folder paths are trimmed to the last folder name. Review the zip and attach it with your game build via a [GitHub Issue](https://github.com/Jackhamerp24/Football-Manager-27-Editor/issues) or email to **vuquyduong2004@gmail.com**.
+If an edit looks wrong, pause before saving in FM and check **History**. If the editor crashed, reopen it first.
+
+Choose **Report a bug** in the status bar, Mass Edit or Review. Describe what you expected and what you saw. Choose **Create ZIP** and **Open folder**. Check the ZIP before sharing. It contains game and editor state, a timeline, in-game names and IDs, recent edits, errors and logs from up to ten sessions. No save is attached and nothing is sent automatically.
+
+Choose one way to send the report. Attach the ZIP manually in either case.
+
+- **Public GitHub issue** — [Open a new issue](https://github.com/Jackhamerp24/Football-Manager-27-Editor/issues/new?template=bug_report.md) and attach the ZIP.
+- **Private email** — Choose **Compose email** or send the ZIP to [vuquyduong2004@gmail.com](mailto:vuquyduong2004@gmail.com). You do not need a GitHub account.
 
 ## AI Acknowledgments
 

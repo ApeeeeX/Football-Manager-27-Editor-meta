@@ -36,6 +36,13 @@ public sealed class StaffOffsets
     public required int Job { get; init; }
     public required int JobPerson { get; init; }
     public int JobPersonAnchor { get; init; }
+    public int? PreviousTeam { get; init; }
+    public int? ClubFootballDirector { get; init; }
+    public int? SquadType { get; init; }
+    public int? PreviousClub { get; init; }
+    public int? ManagerRecord { get; init; }
+    public int? TenureStart { get; init; }
+    public int? TenureTeam { get; init; }
     public required int JobTeam { get; init; }
     public required int JobCode { get; init; }
 
@@ -103,6 +110,13 @@ public sealed class StaffOffsets
             PersonDetails = e.TryGetProperty("personDetails", out var pd) ? new StaffPersonDetails(
                 (uint)Hex(pd, "personVtable"), Hex(pd, "caps"), Hex(pd, "goals"), Hex(pd, "license"), Hex(pd, "roles")) : null,
             JobPersonAnchor = e.TryGetProperty("jobPersonAnchor", out _) ? Hex(e, "jobPersonAnchor") : 0,
+            PreviousTeam = e.TryGetProperty("previousTeam", out _) ? Hex(e, "previousTeam") : null,
+            ClubFootballDirector = e.TryGetProperty("clubFootballDirector", out _) ? Hex(e, "clubFootballDirector") : null,
+            SquadType = e.TryGetProperty("squadType", out _) ? Hex(e, "squadType") : null,
+            PreviousClub = e.TryGetProperty("previousClub", out _) ? Hex(e, "previousClub") : null,
+            ManagerRecord = e.TryGetProperty("managerRecord", out _) ? Hex(e, "managerRecord") : null,
+            TenureStart = e.TryGetProperty("tenureStart", out _) ? Hex(e, "tenureStart") : null,
+            TenureTeam = e.TryGetProperty("tenureTeam", out _) ? Hex(e, "tenureTeam") : null,
             ContractRollingMask = e.TryGetProperty("contractRollingMask", out _) ? Hex(e, "contractRollingMask") : null,
             Allowances = e.TryGetProperty("allowances", out var al) ? new StaffAllowanceOffsets(
                 al.TryGetProperty("teamManager", out _) ? Hex(al, "teamManager") : 0x80,
@@ -151,6 +165,13 @@ public sealed class StaffOffsets
         if (ContractRolling is { } cr) H("contractRolling", cr);
         if (ContractRollingMask is { } crm) H("contractRollingMask", crm);
         if (JobPersonAnchor != 0) H("jobPersonAnchor", JobPersonAnchor);
+        if (PreviousTeam is { } pt) H("previousTeam", pt);
+        if (ClubFootballDirector is { } fd) H("clubFootballDirector", fd);
+        if (SquadType is { } st) H("squadType", st);
+        if (PreviousClub is { } pc) H("previousClub", pc);
+        if (ManagerRecord is { } mr) H("managerRecord", mr);
+        if (TenureStart is { } ts) H("tenureStart", ts);
+        if (TenureTeam is { } tt) H("tenureTeam", tt);
         H("personListRootRva", PersonListRootRva); H("personListOffset", PersonListOffset);
         if (DirectStaffVector) w.WriteBoolean("directStaffVector", true);
         w.WriteStartArray("kinds");

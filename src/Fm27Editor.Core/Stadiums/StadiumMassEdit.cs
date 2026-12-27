@@ -10,7 +10,7 @@ namespace Fm27Editor.Core.Stadiums;
 /// same way the editor's stadium screen links the other way: every stadium points at the club that owns it
 /// (<c>stadium.owner</c>), so the owner pointer is what maps a club to its stadium here.
 /// </summary>
-public sealed record StadiumMassChange(ClubEntry Club, ulong Stadium, StadiumField Field, long Before, long After);
+public sealed record StadiumMassChange(ClubEntry Club, ulong Stadium, StadiumField Field, long Before, long After, int StadiumId);
 
 public static class StadiumMassEdit
 {
@@ -25,12 +25,14 @@ public static class StadiumMassEdit
         var writer = new StadiumWriter(memory, profile, moduleBase);
         var changes = new List<StadiumMassChange>();
         var ids = new HashSet<int>();
+        var byOwner = stadiums.Where(s => s.Owner != null).ToLookup(s => s.Owner!.Address);
         foreach (var club in clubs)
         {
             if (club.Id is not > 0 || !ids.Add(club.Id.Value)) throw new ArgumentException("Clubs must have unique positive IDs");
-            var stadium = stadiums.FirstOrDefault(s => s.Owner?.Address == club.Address);
-            if (stadium is null) continue;
-            Require(stadium.Address, memory, profile, moduleBase);
+            var matches = byOwner[club.Address];
+            if (matches.Skip(1).Any()) throw new InvalidOperationException($"{club.DisplayName}: multiple stadiums, select a stadium directly");
+            if (matches.FirstOrDefault() is not { } stadium) continue;
+            Require(club, stadium.Address, stadium.Id, memory, profile, moduleBase);
             if (!writer.ReadFields(stadium.Address).TryGetValue(field, out long before))
             {
                 // An unticked International size has no value; setting one side alone would leave half a size.
@@ -41,7 +43,7 @@ public static class StadiumMassEdit
             if (after < minimum || after > maximum)
                 throw new ArgumentOutOfRangeException(nameof(value), after, $"{field} must be between {minimum} and {maximum}");
             _ = ClubFieldAccess.Encode(after, o);
-            if (after != before) changes.Add(new(club, stadium.Address, field, before, after));
+            if (after != before) changes.Add(new(club, stadium.Address, field, before, after, stadium.Id));
         }
         return changes;
     }
@@ -56,14 +58,20 @@ public static class StadiumMassEdit
     {
         var offsets = profile.Stadium ?? throw new InvalidOperationException("Profile has no stadium offsets");
         if (!offsets.Fields.ContainsKey(change.Field)) throw new InvalidOperationException("This field cannot be edited as a batch");
-        Require(change.Stadium, memory, profile, moduleBase);
-        new StadiumWriter(memory, profile, moduleBase).SetField(change.Stadium, change.Field, expected, value);
+        var club = change.Club;
+        ulong address = change.Stadium;
+        int id = change.StadiumId;
+        MemoryWriteBatch.RunGuarded(memory, source => Require(club, address, id, source, profile, moduleBase),
+            staged => new StadiumWriter(staged, profile, moduleBase).SetField(address, change.Field, expected, value));
         onWritten?.Invoke();
     }
 
-    static void Require(ulong stadium, IProcessMemory memory, OffsetProfile profile, ulong moduleBase)
+    static void Require(ClubEntry club, ulong stadium, int id, IProcessMemory memory, OffsetProfile profile, ulong moduleBase)
     {
         var offsets = profile.Stadium ?? throw new InvalidOperationException("Profile has no stadium offsets");
-        if (memory.ReadUInt64(stadium) != moduleBase + offsets.VtableRva) throw new StaleObjectException("Not a stadium object");
+        ClubMassEdit.RequireClub(club, memory, profile, moduleBase);
+        new StadiumWriter(memory, profile, moduleBase).CheckIdentity(stadium, id);
+        if (memory.ReadUInt64(stadium + (ulong)offsets.Owner) != club.Address)
+            throw new StaleObjectException("The stadium owner changed since review");
     }
 }

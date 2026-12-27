@@ -33,7 +33,7 @@ public class PlayerMassEditTests
     }
 
     [Fact]
-    public void Successful_write_is_recorded_even_if_player_reload_fails()
+    public void Failed_player_reload_rolls_back_exact_bytes_before_recording_success()
     {
         var w = new TestWorld();
         Assert.True(w.Memory.TryWrite(TestWorld.Mainoo + 0x294, BitConverter.GetBytes(2000123586)));
@@ -42,9 +42,11 @@ public class PlayerMassEditTests
         var writer = new PlayerWriter(memory, w.Profile, TestWorld.ModuleBase);
         var plan = PlayerMassEdit.Plan([repo.Reload(TestWorld.Mainoo)!], PlayerAttribute.Pace, MassEditMode.Set, 15);
         bool recorded = false;
+        int writes = w.Memory.Writes;
         Assert.Throws<StaleObjectException>(() => PlayerMassEdit.Apply(plan[0], repo, writer, () => recorded = true));
-        Assert.True(recorded);
-        Assert.Equal(75, w.Bytes(TestWorld.Mainoo + 0x185, 1)[0]);
+        Assert.False(recorded);
+        Assert.Equal(writes + 2, w.Memory.Writes); // initial write and exact rollback
+        Assert.Equal(66, w.Bytes(TestWorld.Mainoo + 0x185, 1)[0]);
     }
 
     [Fact]

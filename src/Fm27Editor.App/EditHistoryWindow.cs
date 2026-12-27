@@ -15,7 +15,15 @@ namespace Fm27Editor.App;
 /// </summary>
 public sealed class EditHistoryWindow : Window
 {
-    const int MaxEntriesShown = 150;
+    internal const int PageSize = 60;
+    int page;
+    volatile bool working;
+    readonly Button stop = new() { Content = Loc.T("Stop after group", "Dừng sau nhóm này"), IsVisible = false };
+    CancellationTokenSource? stopping;
+    readonly Button previous = new() { Content = Loc.T("Previous", "Trang trước") };
+    readonly Button next = new() { Content = Loc.T("Next", "Trang sau") };
+    readonly TextBlock position = new() { VerticalAlignment = VerticalAlignment.Center };
+    readonly ScrollViewer scroll = new() { HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled };
 
     readonly ChangeJournal journal;
     readonly IEditService edits;
@@ -42,23 +50,40 @@ public sealed class EditHistoryWindow : Window
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
 
         var clear = new Button { Content = Loc.S("Clear history") };
-        clear.Click += (_, _) => journal.Clear();
+        clear.Click += async (_, _) =>
+        {
+            if (await ConfirmAsync(Loc.T("Clear history? This removes Undo for these edits. The game keeps the changes.",
+                "Xóa lịch sử? Bạn sẽ mất khả năng hoàn tác các chỉnh sửa này. Game vẫn giữ các thay đổi."))) journal.Clear();
+        };
         var undoEverything = new Button { Content = Loc.S("Undo all"), Margin = new Thickness(0, 0, 8, 0) };
         undoEverything.Click += async (_, _) =>
         {
-            int pending = journal.Groups.Sum(g => g.Entries.Count(e => !e.Undone));
+            var (revision, pending) = journal.ReviewUndo();
             if (pending == 0) { Report(Loc.S("Nothing to undo")); return; }
             if (!await ConfirmAsync(Loc.F("Undo all {0:N0} change(s) in the history?", pending))) return;
-            int restored = 0, refused = 0;
-            foreach (var group in journal.Groups.OrderByDescending(g => g.Time))
+            using var cancel = new CancellationTokenSource();
+            var progress = new Progress<int>(done =>
             {
-                var (ok, errors) = UndoGroup(group);
-                restored += ok; refused += errors.Count;
+                if (stopping == cancel) message.Text = Loc.T($"Restoring {done:N0} / {pending:N0}", $"Đang hoàn tác {done:N0} / {pending:N0}");
+            });
+            (int Restored, int Refused, string? Error) result = default;
+            try
+            {
+                stopping = cancel;
+                stop.IsVisible = stop.IsEnabled = true;
+                await BackgroundUndo(() =>
+                {
+                    edits.ExecuteUnrecorded(() => result = journal.UndoAll(revision, memory, cancel.Token, progress));
+                    return result;
+                });
             }
-            Report(refused > 0
-                ? Loc.F("Undo all: {0:N0} restored, {1:N0} refused (the game changed them since)", restored, refused)
-                : Loc.F("Undo all: {0:N0} restored", restored));
-            if (restored > 0) onUndone();
+            catch (Exception error) { Report(UserMessage.For(error)); return; }
+            finally { stopping = null; stop.IsVisible = false; }
+            int left = pending - result.Restored - result.Refused;
+            string summary = Loc.T($"Restored {result.Restored:N0} · Failed {result.Refused:N0} · Unprocessed {left:N0}",
+                $"Đã hoàn tác {result.Restored:N0} · Lỗi {result.Refused:N0} · Chưa xử lý {left:N0}");
+            Report(result.Error == null ? summary : summary + " · " + result.Error);
+            if (result.Restored > 0) onUndone();
         };
         DockPanel.SetDock(clear, Dock.Right);
         DockPanel.SetDock(undoEverything, Dock.Right);
@@ -68,49 +93,114 @@ public sealed class EditHistoryWindow : Window
         var close = new Button { Content = Loc.S("Close"), Classes = { "accent" } };
         close.Click += (_, _) => Close();
         var footer = new DockPanel { Margin = new Thickness(0, 8, 0, 0), LastChildFill = true };
+        stop.Click += (_, _) => { stopping?.Cancel(); stop.IsEnabled = false; };
+        DockPanel.SetDock(stop, Dock.Right);
+        footer.Children.Add(stop);
         DockPanel.SetDock(close, Dock.Right);
         footer.Children.Add(close);
+        var pager = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6,
+            Margin = new Thickness(4, 0, 8, 0), Children = { previous, position, next } };
+        DockPanel.SetDock(pager, Dock.Right);
+        footer.Children.Add(pager);
+        message.TextWrapping = TextWrapping.Wrap;
         footer.Children.Add(message);
+        previous.Click += (_, _) => { if (page > 0) { page--; Rebuild(); } };
+        next.Click += (_, _) => { page++; Rebuild(); };
 
         var root = new DockPanel { Margin = new Thickness(12) };
         DockPanel.SetDock(top, Dock.Top);
         DockPanel.SetDock(footer, Dock.Bottom);
         root.Children.Add(top);
         root.Children.Add(footer);
-        root.Children.Add(new ScrollViewer { Content = list, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled });
+        scroll.Content = list;
+        root.Children.Add(scroll);
         Content = root;
+        void SetWorking(bool busy)
+        {
+            top.IsEnabled = scroll.IsEnabled = pager.IsEnabled = close.IsEnabled = !busy;
+        }
+        setWorking = SetWorking;
 
-        search.TextChanged += (_, _) => Rebuild();
-        void OnChanged() => Dispatcher.UIThread.Post(Rebuild);
+        var delay = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(160) };
+        delay.Tick += (_, _) => { delay.Stop(); page = 0; Rebuild(); };
+        search.TextChanged += (_, _) => { delay.Stop(); delay.Start(); };
+        void OnChanged()
+        {
+            if (!working) Dispatcher.UIThread.Post(Rebuild);
+        }
         journal.Changed += OnChanged;
-        Closed += (_, _) => journal.Changed -= OnChanged;
+        Closing += (_, e) => { if (working) e.Cancel = true; };
+        Closed += (_, _) => { delay.Stop(); journal.Changed -= OnChanged; };
         Rebuild();
     }
 
+    readonly Action<bool> setWorking;
     static string Time(DateTimeOffset t) => t.ToLocalTime().ToString("h:mm tt", System.Globalization.CultureInfo.InvariantCulture);
+
+    async Task<T> BackgroundUndo<T>(Func<T> action)
+    {
+        working = true;
+        setWorking(true);
+        message.Text = Loc.T("Restoring changes…", "Đang hoàn tác…");
+        try { return await Task.Run(action); }
+        finally { working = false; setWorking(false); Rebuild(); }
+    }
+
+    // Keep only the current page's entries in the visual tree. A large edit remains one Undo group.
+    internal static (int Total, int Saves, List<(ChangeGroup Group, ChangeEntry Entry)> Rows) ReadPage(
+        IReadOnlyList<ChangeGroup> groups, string q, int page)
+    {
+        bool Contains(string text) => text.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+            (Loc.IsVi && Loc.S(text).Contains(q, StringComparison.OrdinalIgnoreCase));
+        int skip = page * PageSize, total = 0, saves = 0;
+        var rows = new List<(ChangeGroup, ChangeEntry)>(PageSize);
+        for (int i = groups.Count - 1; i >= 0; i--)
+        {
+            var group = groups[i];
+            int before = total;
+            if (q.Length == 0 || Contains(group.Kind) || Contains(group.Title) || Contains(group.Entity))
+            {
+                total += group.Entries.Count;
+                for (int index = Math.Max(0, skip - before); index < group.Entries.Count && rows.Count < PageSize; index++)
+                    rows.Add((group, group.Entries[index]));
+            }
+            else
+                foreach (var entry in group.Entries)
+                    if (Contains(entry.Name))
+                    {
+                        if (total >= skip && rows.Count < PageSize) rows.Add((group, entry));
+                        total++;
+                    }
+            if (total > before) saves++;
+        }
+        return (total, saves, rows);
+    }
 
     void Rebuild()
     {
+        if (working) return;
         list.Children.Clear();
+        var groups = journal.Groups;
         string q = search.Text?.Trim() ?? "";
-        bool Matches(ChangeGroup g, ChangeEntry? e = null) => q.Length == 0
-            || g.Kind.Contains(q, StringComparison.OrdinalIgnoreCase) || Loc.S(g.Kind).Contains(q, StringComparison.OrdinalIgnoreCase)
-            || g.Entity.Contains(q, StringComparison.OrdinalIgnoreCase)
-            || g.Title.Contains(q, StringComparison.OrdinalIgnoreCase) || Loc.S(g.Title).Contains(q, StringComparison.OrdinalIgnoreCase)
-            || (e is null ? g.Entries.Any(x => x.Name.Contains(q, StringComparison.OrdinalIgnoreCase) || Loc.S(x.Name).Contains(q, StringComparison.OrdinalIgnoreCase))
-                          : e.Name.Contains(q, StringComparison.OrdinalIgnoreCase) || Loc.S(e.Name).Contains(q, StringComparison.OrdinalIgnoreCase));
-
-        var groups = journal.Groups.Where(g => Matches(g)).OrderByDescending(g => g.Time).ToList();
-        message.Text = groups.Count == 0 ? "" : Loc.F("{0:N0} change(s) in {1} save(s)", groups.Sum(g => g.Entries.Count), groups.Count);
-        foreach (var entity in groups.GroupBy(g => (g.Kind, g.Entity)).OrderByDescending(e => e.Max(g => g.Time)))
-            list.Children.Add(EntityBlock(entity.Key.Kind, entity.Key.Entity, entity.ToList(), q, Matches));
+        var data = ReadPage(groups, q, page);
+        if (page > 0 && data.Rows.Count == 0) { page = 0; data = ReadPage(groups, q, page); }
+        int pages = Math.Max(1, (data.Total + PageSize - 1) / PageSize);
+        position.Text = $"{page + 1} / {pages}";
+        previous.IsEnabled = page > 0;
+        next.IsEnabled = page + 1 < pages;
+        previous.IsVisible = next.IsVisible = position.IsVisible = pages > 1;
+        message.Text = data.Total == 0 ? "" : Loc.F("{0:N0} change(s) in {1} save(s)", data.Total, data.Saves);
+        foreach (var entity in data.Rows.GroupBy(r => (r.Group.Kind, r.Group.Entity)))
+            list.Children.Add(EntityBlock(entity.Key.Kind, entity.Key.Entity, entity.ToList()));
+        scroll.Offset = default;
     }
 
-    Control EntityBlock(string kind, string entity, List<ChangeGroup> groups, string q, Func<ChangeGroup, ChangeEntry?, bool> matches)
+    Control EntityBlock(string kind, string entity, List<(ChangeGroup Group, ChangeEntry Entry)> rows)
     {
         string key = kind + "\u0001" + entity;
         var body = new StackPanel { Spacing = 6, Margin = new Thickness(0, 6, 0, 0), IsVisible = !collapsed.Contains(key) };
-        foreach (var group in groups) body.Children.Add(GroupBlock(group, q, matches));
+        if (body.IsVisible)
+            foreach (var group in rows.GroupBy(r => r.Group)) body.Children.Add(GroupBlock(group.Key, group.Select(r => r.Entry)));
 
         var toggle = new Button
         {
@@ -124,7 +214,7 @@ public sealed class EditHistoryWindow : Window
         toggle.Click += (_, _) => { if (!collapsed.Remove(key)) collapsed.Add(key); Rebuild(); };
         var badge = new TextBlock
         {
-            Text = Loc.F("{0} · {1:N0} change(s)", Loc.S(kind), groups.Sum(g => g.Entries.Count)),
+            Text = Loc.F("{0} · {1:N0} change(s)", Loc.S(kind), rows.Count),
             Foreground = UiKit.Brush("#94A3B8"),
             VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(8, 0, 0, 0),
@@ -141,16 +231,21 @@ public sealed class EditHistoryWindow : Window
         };
     }
 
-    Control GroupBlock(ChangeGroup group, string q, Func<ChangeGroup, ChangeEntry?, bool> matches)
+    Control GroupBlock(ChangeGroup group, IEnumerable<ChangeEntry> shown)
     {
-        var undoAll = new Button { Content = group.FullyUndone ? Loc.S("Undone") : Loc.S("Undo all"), IsEnabled = !group.FullyUndone };
-        undoAll.Click += (_, _) =>
+        long revision = journal.Revision;
+        var undoAll = new Button { Content = group.FullyUndone ? Loc.S("Undone") : Loc.T($"Undo group ({group.Entries.Count:N0})", $"Hoàn tác nhóm ({group.Entries.Count:N0})"), IsEnabled = !group.FullyUndone };
+        undoAll.Click += async (_, _) =>
         {
-            var (restored, errors) = UndoGroup(group);
+            int pending = group.Entries.Count(e => !e.Undone);
+            if (pending > 1 && ((search.Text?.Trim().Length ?? 0) > 0 || pending > PageSize) &&
+                !await ConfirmAsync(Loc.T($"Undo the entire group of {pending:N0} changes, including hidden rows?",
+                    $"Hoàn tác cả nhóm {pending:N0} thay đổi, kể cả các dòng đang ẩn?"))) return;
+            var (restored, errors) = await BackgroundUndo(() => UndoGroup(group, revision));
             string groupTitle = Loc.S(group.Title);
             string groupEntity = Loc.S(group.Entity);
             Report(errors.Count > 0
-                ? Loc.F("Undo {0} ({1}): {2} restored, {3} refused ({4})", groupTitle, groupEntity, restored, errors.Count, errors[0])
+                ? Loc.F("Undo {0} ({1}): {2} restored, {3} refused ({4})", groupTitle, groupEntity, restored, pending, errors[0])
                 : Loc.F("Undo {0} ({1}): {2} restored", groupTitle, groupEntity, restored));
             if (restored > 0) onUndone();
         };
@@ -166,12 +261,7 @@ public sealed class EditHistoryWindow : Window
         head.Children.Add(title);
 
         var rows = new StackPanel { Spacing = 3 };
-        var shown = group.Entries.Where(e => matches(group, e) || q.Length == 0 || group.Entity.Contains(q, StringComparison.OrdinalIgnoreCase)
-            || group.Kind.Contains(q, StringComparison.OrdinalIgnoreCase) || Loc.S(group.Kind).Contains(q, StringComparison.OrdinalIgnoreCase)
-            || group.Title.Contains(q, StringComparison.OrdinalIgnoreCase) || Loc.S(group.Title).Contains(q, StringComparison.OrdinalIgnoreCase)).ToList();
-        foreach (var entry in shown.Take(MaxEntriesShown)) rows.Children.Add(EntryRow(entry));
-        if (shown.Count > MaxEntriesShown)
-            rows.Children.Add(new TextBlock { Text = Loc.F("… {0:N0} more; Undo all restores every one", shown.Count - MaxEntriesShown), Foreground = UiKit.Brush("#94A3B8") });
+        foreach (var entry in shown) rows.Children.Add(EntryRow(entry, group.Entries.Count == 1));
 
         return new Border
         {
@@ -184,12 +274,12 @@ public sealed class EditHistoryWindow : Window
         };
     }
 
-    (int Restored, List<string> Errors) UndoGroup(ChangeGroup group)
+    (int Restored, List<string> Errors) UndoGroup(ChangeGroup group, long revision)
     {
         try
         {
             (int Restored, List<string> Errors) result = (0, []);
-            edits.ExecuteUnrecorded(() => result = journal.Undo(group, memory));
+            edits.ExecuteUnrecorded(() => result = journal.Undo(group, memory, revision));
             return result;
         }
         catch (Exception ex) { return (0, [UserMessage.For(ex)]); }
@@ -205,12 +295,13 @@ public sealed class EditHistoryWindow : Window
         return restored;
     }
 
-    Control EntryRow(ChangeEntry entry)
+    Control EntryRow(ChangeEntry entry, bool single)
     {
         var undo = new Button { Content = entry.Undone ? Loc.S("Undone") : Loc.S("Undo"), IsEnabled = !entry.Undone, MinWidth = 64 };
-        undo.Click += (_, _) =>
+        undo.Click += async (_, _) =>
         {
-            if (UndoEntry(entry, out var error)) { Report(Loc.F("Restored {0} to {1}", Loc.S(entry.Name), entry.BeforeText)); onUndone(); }
+            var (ok, error) = await BackgroundUndo(() => (UndoEntry(entry, out var reason), reason));
+            if (ok) { Report(Loc.F("Restored {0} to {1}", Loc.S(entry.Name), entry.BeforeText)); onUndone(); }
             else Report(Loc.F("Cannot undo {0}: {1}", Loc.S(entry.Name), error ?? ""));
         };
         var name = new TextBlock { Text = Loc.S(entry.Name), FontWeight = FontWeight.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis };
@@ -226,8 +317,7 @@ public sealed class EditHistoryWindow : Window
             },
         };
         var row = new DockPanel { LastChildFill = true };
-        DockPanel.SetDock(undo, Dock.Right);
-        row.Children.Add(undo);
+        if (single) { DockPanel.SetDock(undo, Dock.Right); row.Children.Add(undo); }
         row.Children.Add(new StackPanel { Children = { name, values } });
         return row;
     }
@@ -257,6 +347,7 @@ public sealed class EditHistoryWindow : Window
 
     void Report(string text)
     {
+        Core.Diagnostics.FlightRecorder.Current?.Log("history", text);
         message.Text = text;
         onStatus(text);
     }

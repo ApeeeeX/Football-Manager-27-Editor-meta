@@ -308,4 +308,24 @@ public class NationTests
             },
         }, fields, links, agreements));
     }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Same_rating_on_a_replacement_team_or_nation_does_not_authorize_apply_or_undo(bool changeId)
+    {
+        var nation = new NationRecord(Vietnam, 145, "Vietnam", null);
+        var edit = Assert.Single(NationMassEdit.Plan([nation], Fields(), NationField.YouthRating, MassEditMode.Set, 71));
+        if (changeId) Assert.True(_w.Memory.TryWrite(Vietnam + 12, BitConverter.GetBytes(146)));
+        else
+        {
+            const ulong replacement = 0x7110_0000;
+            _w.Bytes(Team, 0x900).CopyTo(_w.Memory.Map(replacement, 0x900), 0);
+            Assert.True(_w.Memory.TryWrite(Vietnam + 0x108, BitConverter.GetBytes(replacement)));
+        }
+        int writes = _w.Memory.Writes;
+        Assert.Throws<StaleObjectException>(() => NationMassEdit.Apply(edit, Fields()));
+        Assert.Throws<StaleObjectException>(() => NationMassEdit.Undo(edit with { After = 70, Before = 69 }, Fields()));
+        Assert.Equal(writes, _w.Memory.Writes);
+    }
 }

@@ -65,6 +65,8 @@ public class StaffDetailsMassEditTests
         var plan = StaffDetailsMassEdit.Age([Orlandoni()], Players.MassEditMode.Set, 50, today, null!);
         var change = Assert.Single(plan);
         Assert.Equal((54, 50), (change.Before, change.After));
+        Assert.Equal(change.Staff.DateOfBirth!.Value.AddYears(4), change.BirthDate);
+        Assert.Equal(50, StaffDetailsMassEdit.AgeOn(change.BirthDate!.Value, today));
     }
 
     [Fact]

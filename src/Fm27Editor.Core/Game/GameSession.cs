@@ -85,10 +85,10 @@ public sealed class GameSession : IDisposable
         var terms = sellOnPercent > 0
             ? new Players.TransferTerms(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, (short)sellOnPercent, false, 0)
             : null;
-        MemoryWriteBatch.Run(_memory, staged =>
+        MemoryWriteBatch.RunGuarded(_memory, Contracts.CurrentGuard(plan.Player), staged =>
         {
             new Transfer.TransferService(staged, Profile, Game.ModuleBase).ApplyWithRecord(plan, today, AllocateGameBlock, terms);
-        });
+        }, coalesceAdjacentWrites: true);
     }
 
     Presets.AcceleratedDevelopment? _accelerated;

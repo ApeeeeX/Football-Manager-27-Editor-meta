@@ -1,3 +1,4 @@
+using Fm27Editor.Core.Diagnostics;
 using System.Globalization;
 using Avalonia;
 using Avalonia.Controls;
@@ -36,6 +37,8 @@ public sealed partial class MainWindow
         Func<PlayerRecord, bool> action, Action<PlayerRecord>? registerLabels = null)
     {
         var distinct = targets.DistinctBy(p => p.Address).ToList();
+        var start = edits.WriteCount;
+        FlightRecorder.Current?.Log("bulk", $"begin {actionTitle} targets={distinct.Count} sampleIds={string.Join(",", distinct.Take(12).Select(p => p.Id))}");
         int changed = 0, unchanged = 0;
         var failures = new List<(string Player, string Error)>();
         using (edits.Group("Players", Loc.S("Bulk Edit"), actionTitle))
@@ -52,10 +55,12 @@ public sealed partial class MainWindow
                 }
                 catch (Exception ex)
                 {
-                    failures.Add((player.DisplayName, ex.Message));
+                    failures.Add((player.DisplayName, UserMessage.For(ex)));
+                    if (ex is SaveChangedException) break;
                 }
             }
         }
+        FlightRecorder.Current?.Log("bulk", $"end {actionTitle} changed={changed} unchanged={unchanged} failed={failures.Count} writes={edits.WriteCount - start}");
         return new BulkActionReport(changed, unchanged, failures);
     }
 

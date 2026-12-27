@@ -190,6 +190,18 @@ internal sealed partial class StaffScreen(IScreenHost host, IStaffPanels panels)
     }
 
     /// <summary>After a member changed club or job: show every club again and rebuild the filter lists.</summary>
+    public void RefreshMove(StaffRecord first, StaffRecord? second)
+    {
+        // Undo may be triggered from a third person's page. Refresh both affected rows.
+        var a = Reload(first);
+        var b = second is null ? null : Reload(second);
+        Rows = Rows.Select(row =>
+            a != null && row.Staff.Address == a.Address ? Refresh(row, a) :
+            b != null && row.Staff.Address == b.Address ? Refresh(row, b) : row).ToList();
+        ReloadOpen();
+        RefreshFilters(showAllClubs: true);
+    }
+
     public void RefreshFilters(bool showAllClubs)
     {
         if (showAllClubs) { updatingFilters = true; clubFilter.SelectedIndex = 0; updatingFilters = false; }
@@ -226,8 +238,7 @@ internal sealed partial class StaffScreen(IScreenHost host, IStaffPanels panels)
     protected override StaffRecord? Reload(StaffRecord record)
     {
         var session = Host.Backend.Session;
-        ulong address = record.Kind.Manager && session.Profile.Staff?.DirectStaffVector == true ? record.StaffAddress : record.Address;
-        return session.Staff.Reload(address) is { } fresh && fresh.Id == record.Id ? fresh : null;
+        return session.Staff.ReloadSame(record);
     }
     protected override StaffRow Refresh(StaffRow row, StaffRecord fresh) =>
         row with { Staff = fresh, CA = fresh.CurrentAbility, PA = fresh.PotentialAbility, Club = fresh.Club?.DisplayName ?? "", Job = StaffLabels.Job(fresh.JobCode) };
@@ -244,35 +255,45 @@ internal sealed partial class StaffScreen(IScreenHost host, IStaffPanels panels)
         var unlockableBaseline = draft.UnlockableBaseline;
         write = () =>
         {
-            if (interested.HasValue || unsackable.HasValue)
-                w.SetManagerUnlockables(s with { ManagerUnlockables = unlockableBaseline }, interested, unsackable);
-            foreach (var (key, value) in v.Where(kv => kv.Key.StartsWith("attr:", StringComparison.Ordinal)))
-                { var attribute = Enum.Parse<StaffAttribute>(key[5..]); w.SetAttribute(s, attribute, value); if (Host.Backend.Session.Staff.Reload(s.Address) is { } written) Host.Backend.AcceptFrozenStaffEdit(written, attribute); }
-            foreach (var (key, value) in v.Where(kv => kv.Key.StartsWith("mgr:", StringComparison.Ordinal)))
-                w.SetManagerAttribute(s, Enum.Parse<ManagerAttribute>(key[4..]), value);
-            foreach (var (key, value) in v.Where(kv => kv.Key.StartsWith("pers:", StringComparison.Ordinal)))
-                w.SetPersonality(s, Enum.Parse<StaffPersonality>(key[5..]), value);
-            if (v.TryGetValue("caps", out int caps)) w.SetCaps(s, caps);
-            if (v.TryGetValue("goals", out int goals)) w.SetGoals(s, goals);
-            if (v.TryGetValue("license", out int license)) w.SetLicense(s, (StaffLicense)(sbyte)license);
-            foreach (var (key, value) in v.Where(kv => kv.Key.StartsWith("role:", StringComparison.Ordinal)))
-                w.SetRole(s, Enum.Parse<StaffRole>(key[5..]), value);
-            // Training ratings last, one category at a time on a fresh read: categories share Determination, Authority
-            // and Motivating, so each one is planned on what the previous one wrote (FMRTE's "Set to" rule).
-            foreach (var (key, half) in v.Where(kv => kv.Key.StartsWith("train:", StringComparison.Ordinal)))
+            var written = w.ApplyPage(s, (staged, repository) =>
             {
-                var fresh = Host.Backend.Session.Staff.Reload(s.Address) ?? throw new Fm27Editor.Core.Players.StaleObjectException(Loc.S("Staff member is gone"));
-                foreach (var change in StaffDetailsMassEdit.Training([fresh], Enum.Parse<TrainingCategory>(key[6..]), Fm27Editor.Core.Players.MassEditMode.Set, half / 2.0, w))
-                    StaffDetailsMassEdit.Apply(change, Host.Backend.Session.Staff);
-            }
-            if (v.ContainsKey("CA") || v.ContainsKey("PA"))
+                if (interested.HasValue || unsackable.HasValue)
+                    staged.SetManagerUnlockables(s with { ManagerUnlockables = unlockableBaseline }, interested, unsackable);
+                foreach (var (key, value) in v.Where(kv => kv.Key.StartsWith("attr:", StringComparison.Ordinal)))
+                    { var attribute = Enum.Parse<StaffAttribute>(key[5..]); staged.SetAttribute(s, attribute, value); }
+                foreach (var (key, value) in v.Where(kv => kv.Key.StartsWith("mgr:", StringComparison.Ordinal)))
+                    staged.SetManagerAttribute(s, Enum.Parse<ManagerAttribute>(key[4..]), value);
+                foreach (var (key, value) in v.Where(kv => kv.Key.StartsWith("pers:", StringComparison.Ordinal)))
+                    staged.SetPersonality(s, Enum.Parse<StaffPersonality>(key[5..]), value);
+                if (v.TryGetValue("caps", out int caps)) staged.SetCaps(s, caps);
+                if (v.TryGetValue("goals", out int goals)) staged.SetGoals(s, goals);
+                if (v.TryGetValue("license", out int license)) staged.SetLicense(s, (StaffLicense)(sbyte)license);
+                foreach (var (key, value) in v.Where(kv => kv.Key.StartsWith("role:", StringComparison.Ordinal)))
+                    staged.SetRole(s, Enum.Parse<StaffRole>(key[5..]), value);
+                // Training ratings last, one category at a time on a fresh read: categories share Determination, Authority
+                // and Motivating, so each one is planned on what the previous one wrote (FMRTE's "Set to" rule).
+                foreach (var (key, half) in v.Where(kv => kv.Key.StartsWith("train:", StringComparison.Ordinal)))
+                {
+                    var fresh = repository.ReloadSame(s) ?? throw new Fm27Editor.Core.Players.StaleObjectException(Loc.S("Staff member is gone"));
+                    foreach (var change in StaffDetailsMassEdit.Training([fresh], Enum.Parse<TrainingCategory>(key[6..]), Fm27Editor.Core.Players.MassEditMode.Set, half / 2.0, staged))
+                        StaffDetailsMassEdit.Apply(change, repository);
+                }
+                if (v.ContainsKey("CA") || v.ContainsKey("PA"))
+                {
+                    staged.SetAbility(s, v.GetValueOrDefault("CA", s.CurrentAbility), v.GetValueOrDefault("PA", s.PotentialAbility));
+                }
+                if (v.Keys.Any(k => k.StartsWith("rep:", StringComparison.Ordinal)))
+                    staged.SetReputation(s, v.GetValueOrDefault("rep:Home", s.HomeReputation), v.GetValueOrDefault("rep:Current", s.CurrentReputation),
+                        v.GetValueOrDefault("rep:World", s.WorldReputation));
+            }, fresh =>
             {
-                w.SetAbility(s, v.GetValueOrDefault("CA", s.CurrentAbility), v.GetValueOrDefault("PA", s.PotentialAbility));
-                if (Host.Backend.Session.Staff.Reload(s.Address) is { } withAbility) Host.Backend.AcceptFrozenStaffAbility(withAbility);
-            }
-            if (v.Keys.Any(k => k.StartsWith("rep:", StringComparison.Ordinal)))
-                w.SetReputation(s, v.GetValueOrDefault("rep:Home", s.HomeReputation), v.GetValueOrDefault("rep:Current", s.CurrentReputation),
-                    v.GetValueOrDefault("rep:World", s.WorldReputation));
+                if ((v.TryGetValue("CA", out int ca) && fresh.CurrentAbility != ca) ||
+                    (v.TryGetValue("PA", out int pa) && fresh.PotentialAbility != pa))
+                    throw new Fm27Editor.Core.Players.StaleObjectException("Staff ability verification failed");
+            });
+            foreach (var key in v.Keys.Where(k => k.StartsWith("attr:", StringComparison.Ordinal)))
+                Host.Backend.AcceptFrozenStaffEdit(written, Enum.Parse<StaffAttribute>(key[5..]));
+            if (v.ContainsKey("CA") || v.ContainsKey("PA")) Host.Backend.AcceptFrozenStaffAbility(written);
             return v.Count;
         };
         return null;

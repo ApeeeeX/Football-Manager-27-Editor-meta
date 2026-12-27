@@ -13,6 +13,12 @@ public sealed record StaffMovePlan(StaffRecord Staff, ClubEntry From, ClubEntry 
     IReadOnlyList<string> Departments, IReadOnlyList<StaffMoveGuard> Guards, IReadOnlyList<PlannedWrite> Writes)
 {
     public byte? NewJob { get; init; }
+    public StaffRecord? OtherManager { get; init; }
+    public bool DismissIncumbent { get; init; }
+    internal FreeStaffSigningPlan? Signing { get; init; }
+    internal ulong NewContract { get; init; }
+    internal ulong SellerTeam { get; init; }
+    public DateOnly? ReviewedDate { get; init; }
     public int? NewWage { get; init; }
     public IReadOnlyList<StaffDepartmentGrowth> Growth { get; init; } = [];
 }
@@ -29,6 +35,82 @@ public sealed class StaffMoveService(IProcessMemory memory, OffsetProfile profil
     TeamOffsets T => profile.Team ?? throw new InvalidOperationException("No team offsets");
     StaffOffsets S => profile.Staff ?? throw new InvalidOperationException("No staff offsets");
 
+    public sealed record Squad(ulong Address, bool First, int Type, int Index);
+
+    // The player catalogue can omit empty reserve and academy squads.
+    public IReadOnlyList<Squad> Squads(ClubEntry club)
+    {
+        if (K.Lists is not { } lists || memory.ReadUInt64(club.Address) != moduleBase + K.ClubVtableRva)
+            throw new StaleObjectException("Club identity changed");
+        var v = FutureTransferVectorSnapshot.Capture(memory, club.Address + (ulong)lists.Teams, 8, 128);
+        var items = v.Items;
+        var result = new List<Squad>();
+        for (int i = 0; i < v.Count; i++)
+        {
+            ulong team = BitConverter.ToUInt64(items, i * 8);
+            if (team == 0 || memory.ReadUInt64(team) != moduleBase + T.VtableRva ||
+                memory.ReadUInt64(team + (ulong)C.TeamClub) != club.Address)
+                throw new StaleObjectException("Club team changed");
+            result.Add(new(team, i == 0, S.SquadType is { } type ? memory.Read(team + (ulong)type, 1)[0] : -1, i));
+        }
+        return result;
+    }
+
+    ulong Post(byte job, ulong club, ulong team) => job switch
+    {
+        16 => team + (ulong)(S.Allowances?.TeamManager ?? throw new InvalidOperationException("Manager slot unavailable")),
+        10 => club + (ulong)(S.ClubFootballDirector ?? throw new InvalidOperationException("Director slot unavailable")),
+        _ => 0
+    };
+
+    // An empty slot alone cannot establish the layout on a new platform.
+    public bool HasDirectorEvidence(IEnumerable<StaffRecord> rows)
+    {
+        if (S.ClubFootballDirector is not { } offset) return false;
+        foreach (var row in rows)
+        {
+            if (row.JobCode != 10 || row.Club is not { } club || row.StaffAddress == 0) continue;
+            try
+            {
+                if (memory.ReadUInt64(club.Address + (ulong)offset) == row.StaffAddress &&
+                    new StaffRepository(memory, profile, moduleBase).ReloadSame(row) is { JobCode: 10 } current &&
+                    current.Club?.Address == club.Address) return true;
+            }
+            catch (MemoryAccessException) { }
+        }
+        return false;
+    }
+
+    public StaffRecord? Holder(ClubEntry club, Squad squad, byte role)
+    {
+        var slot = Post(role, club.Address, squad.Address);
+        if (slot == 0) return null;
+        var address = memory.ReadUInt64(slot);
+        if (address == 0) return null;
+        var person = new StaffRepository(memory, profile, moduleBase).Reload(address);
+        if (person == null || person.StaffAddress != address || person.JobCode != role ||
+            person.Club?.Address != club.Address || (role == 16 && person.TeamAddress != squad.Address))
+            throw new InvalidOperationException("Shared staff post");
+        return person;
+    }
+
+    public StaffMovePlan PlanPosition(StaffRecord staff, ClubEntry from, ClubEntry to, Squad squad, byte role,
+        DateOnly today, int? wage = null, StaffRecord? dismiss = null)
+    {
+        if (dismiss != null && (role is not (10 or 16) || dismiss.StaffAddress == staff.StaffAddress ||
+            dismiss.JobCode != role || (role == 16 && dismiss.TeamAddress != squad.Address)))
+            throw new StaleObjectException("Manager appointment changed");
+        var move = PlanOne(staff, from, to, today, role, wage, dismiss, Appointment.Move, selected: squad);
+        if (dismiss == null) return move;
+        var leave = PlanOne(dismiss, to, from, today, null, null, staff, Appointment.Dismiss, selected: squad);
+        return move with
+        {
+            OtherManager = dismiss, DismissIncumbent = true,
+            Guards = [.. move.Guards, .. leave.Guards],
+            Writes = [.. leave.Writes, .. move.Writes]
+        };
+    }
+
     // The fast club catalogue is seeded from players. Staff may work at a club with no loaded players.
     public ClubEntry ResolveEmployer(StaffRecord staff)
     {
@@ -42,12 +124,70 @@ public sealed class StaffMoveService(IProcessMemory memory, OffsetProfile profil
         return new(club.Address, id, club.Name, club.ShortName, 0, [], club.Gender);
     }
 
+    public bool HasManagerVacancy(ClubEntry club)
+    {
+        if (S.Allowances is not { } slots || club.FirstTeam is not { } team) return false;
+        Span<byte> bytes = stackalloc byte[8];
+        return memory.TryRead(team.Address + (ulong)slots.TeamManager, bytes) && BitConverter.ToUInt64(bytes) == 0;
+    }
+
     public StaffMovePlan Plan(StaffRecord staff, ClubEntry from, ClubEntry to, DateOnly? gameDate = null, byte? newJob = null, int? newWage = null)
+        => PlanOne(staff, from, to, gameDate, newJob, newWage, null);
+
+    public StaffRecord? CurrentManager(ClubEntry club)
+    {
+        if (S.Allowances is not { } slots || club.FirstTeam is not { } team) return null;
+        var address = memory.ReadUInt64(team.Address + (ulong)slots.TeamManager);
+        if (address == 0) return null;
+        return new StaffRepository(memory, profile, moduleBase).Reload(address)
+            ?? throw new InvalidOperationException("Manager position already occupied");
+    }
+
+    public StaffMovePlan PlanSwap(StaffRecord staff, ClubEntry from, StaffRecord incumbent, ClubEntry to, DateOnly? date, int? wage = null)
+    {
+        if (staff.StaffAddress == incumbent.StaffAddress) throw new StaleObjectException("Manager appointment changed");
+        var outward = PlanOne(staff, from, to, date, null, wage, incumbent);
+        var inward = PlanOne(incumbent, to, from, date, null, null, staff);
+        return outward with
+        {
+            OtherManager = incumbent,
+            Guards = [.. outward.Guards, .. inward.Guards],
+            Writes = [.. outward.Writes, .. inward.Writes],
+            Growth = [.. outward.Growth, .. inward.Growth]
+        };
+    }
+
+    public bool CanCreateManagerContract => S.Allowances != null && profile.Proposals != null &&
+        profile.FutureTransfers != null && C.PlayerJoinedClub.HasValue && profile.Relations != null;
+
+    public StaffMovePlan PlanAppointment(StaffRecord staff, ClubEntry from, ClubEntry to, StaffRecord? dismiss,
+        DateOnly today, int? wage = null, DateOnly? expiry = null)
+    {
+        if (dismiss?.StaffAddress == staff.StaffAddress) throw new StaleObjectException("Manager appointment changed");
+        var appointment = PlanOne(staff, from, to, today, null, wage, dismiss, Appointment.Hire, expiry);
+        if (dismiss == null) return appointment;
+        var departure = PlanOne(dismiss, to, from, today, null, null, staff, Appointment.Dismiss);
+        return appointment with
+        {
+            OtherManager = dismiss, DismissIncumbent = true,
+            Guards = [.. appointment.Guards, .. departure.Guards],
+            Writes = [.. departure.Writes, .. appointment.Writes]
+        };
+    }
+
+    enum Appointment { Move, Hire, Dismiss }
+
+    StaffMovePlan PlanOne(StaffRecord staff, ClubEntry from, ClubEntry to, DateOnly? gameDate, byte? newJob, int? newWage, StaffRecord? counterpart,
+        Appointment action = Appointment.Move, DateOnly? expiry = null, Squad? selected = null)
     {
         ValidateStaff(staff);
-        if (newJob is { } wanted && !SupportedJob(wanted)) throw new InvalidOperationException("That role cannot be given by a move");
+        bool position = selected != null;
+        bool dismissing = action == Appointment.Dismiss;
+        if (newJob is { } wanted && !SupportedJob(wanted) && !(position && wanted is 10 or 16 or 38 or 46 or 62 or 86 or 88))
+            throw new InvalidOperationException("That role cannot be given by a move");
         if (staff.Kind.Manager || staff.Kind.StaffPart != S.Kinds[0].StaffPart) throw new InvalidOperationException("Human managers and unusual staff objects cannot be moved");
-        if (from.Address == to.Address) throw new InvalidOperationException("Staff already belongs to that club");
+        bool internalMove = from.Address == to.Address;
+        if (internalMove && !position) throw new InvalidOperationException("Staff already belongs to that club");
         var guards = new List<StaffMoveGuard>();
         var writes = new List<PlannedWrite>();
         var growth = new List<StaffDepartmentGrowth>();
@@ -70,8 +210,15 @@ public sealed class StaffMoveService(IProcessMemory memory, OffsetProfile profil
         ulong senior = BitConverter.ToUInt64(contractBytes, seniorAt);
         byte job = contractBytes[jobAt];
         // Existing department members can keep these roles. Do not offer them as new jobs.
-        bool retainDepartment = newJob is null && job is 38 or 46 or 62 or 86 or 88;
-        if (contractOwner != staff.Address + (ulong)S.JobPersonAnchor || employer == 0 || senior == 0 || (!SupportedJob(job) && !retainDepartment))
+        bool retainDepartment = job is 38 or 46 or 62 or 86 or 88 && (position || newJob is null);
+        bool manager = job == 16;
+        byte targetRole = newJob ?? job;
+        if (position && (staff.JobCode != job || staff.TeamAddress != employer)) throw new StaleObjectException("Staff contract changed");
+        if (manager && !position && newJob != null) throw new InvalidOperationException("Choose another position");
+        if (!position && (counterpart != null || action != Appointment.Move) && !manager) throw new StaleObjectException("Manager appointment changed");
+        if (contractOwner != staff.Address + (ulong)S.JobPersonAnchor || employer == 0 || senior == 0)
+            throw new StaleObjectException("Staff contract owner or team changed");
+        if (!manager && !(position && job == 10) && !SupportedJob(job) && !retainDepartment)
             throw new InvalidOperationException("Staff contract or job is not supported");
         if (memory.ReadUInt64(employer) != moduleBase + T.VtableRva || memory.ReadUInt64(senior) != moduleBase + T.VtableRva ||
             memory.ReadUInt64(employer + (ulong)C.TeamClub) != from.Address || memory.ReadUInt64(senior + (ulong)C.TeamClub) != from.Address)
@@ -109,18 +256,78 @@ public sealed class StaffMoveService(IProcessMemory memory, OffsetProfile profil
         ulong destinationTeam = destinationTeams[0];
         foreach (var (teams, club) in new[] { (sourceTeams, from), (destinationTeams, to) })
             foreach (ulong team in teams)
-                if (team == 0 || memory.ReadUInt64(team) != moduleBase + T.VtableRva || memory.ReadUInt64(team + (ulong)C.TeamClub) != club.Address)
+                if (team == 0 || memory.ReadUInt64(team) != moduleBase + T.VtableRva ||
+                    BitConverter.ToUInt64(Capture(team + (ulong)C.TeamClub, 8, "team club")) != club.Address)
                     throw new StaleObjectException("Club team changed");
         // A club or team can also hold a direct role pointer which department edits would leave behind.
-        bool HoldsStaff(byte[] bytes) => Enumerable.Range(0, bytes.Length / 8).Any(i =>
+        int managerSlot = -1;
+        if (selected != null)
         {
+            if (!dismissing)
+            {
+                destinationTeam = selected.Address;
+                if (selected.Index < 0 || selected.Index >= destinationTeams.Length || destinationTeams[selected.Index] != destinationTeam ||
+                    selected.First != (selected.Index == 0)) throw new StaleObjectException("Club team changed");
+                if (!selected.First && targetRole is 10 or 38 or 44 or 62 or 64 or 86 or 88)
+                    throw new InvalidOperationException("Club-wide role");
+                if (internalMove && employer == destinationTeam && job == targetRole && newWage == null)
+                    throw new InvalidOperationException("Choose another position");
+            }
+            ulong oldSlot = Post(job, from.Address, employer);
+            ulong newSlot = dismissing ? 0 : Post(targetRole, to.Address, destinationTeam);
+            if (manager) managerSlot = S.Allowances!.TeamManager;
+            if (oldSlot != 0)
+            {
+                var current = Capture(oldSlot, 8, "current post");
+                if (BitConverter.ToUInt64(current) != staff.StaffAddress ||
+                    (dismissing && oldSlot != Post(job, from.Address, selected.Address)))
+                    throw new StaleObjectException("Manager appointment changed");
+                if (!dismissing && oldSlot != newSlot) writes.Add(new(oldSlot, current, new byte[8], "release post"));
+            }
+            if (newSlot != 0 && oldSlot != newSlot)
+            {
+                var incumbent = Capture(newSlot, 8, "destination post");
+                if (BitConverter.ToUInt64(incumbent) != (counterpart?.StaffAddress ?? 0))
+                    throw new InvalidOperationException("Position occupied");
+                writes.Add(new(newSlot, incumbent, BitConverter.GetBytes(staff.StaffAddress), "appoint staff"));
+            }
+        }
+        else if (manager)
+        {
+            if (to.FirstTeam is { } first && first.Address != destinationTeam)
+                throw new StaleObjectException("Manager appointment changed");
+            managerSlot = S.Allowances?.TeamManager ?? throw new InvalidOperationException("Manager slot unavailable");
+            if (employer != sourceTeams[0] || senior != employer)
+                throw new InvalidOperationException("Not a first-team manager");
+            var oldSlot = employer + (ulong)managerSlot;
+            var newSlot = destinationTeam + (ulong)managerSlot;
+            var current = Capture(oldSlot, 8, "current manager");
+            var vacancy = Capture(newSlot, 8, "manager vacancy");
+            if (BitConverter.ToUInt64(current) != staff.StaffAddress)
+                throw new StaleObjectException("Manager appointment changed");
+            if (BitConverter.ToUInt64(vacancy) != (counterpart?.StaffAddress ?? 0))
+                throw new InvalidOperationException("Manager position already occupied");
+            // A swap plans the other appointment separately against the same snapshot.
+            if (counterpart is null || action == Appointment.Hire) writes.Add(new(oldSlot, current, new byte[8], "release manager"));
+            if (action != Appointment.Dismiss) writes.Add(new(newSlot, vacancy, current, "appoint manager"));
+        }
+        bool HoldsStaff(byte[] bytes, int ignore = -1) => Enumerable.Range(0, bytes.Length / 8).Any(i =>
+        {
+            if (i * 8 == ignore) return false;
             ulong ptr = BitConverter.ToUInt64(bytes, i * 8);
             return ptr == staff.StaffAddress || ptr == staff.Address;
         });
-        if (HoldsStaff(fromClub)) throw new InvalidOperationException("Source club directly references this staff member");
+        if (HoldsStaff(fromClub, position && job == 10 ? S.ClubFootballDirector!.Value : -1)) throw new InvalidOperationException("Source club directly references this staff member");
         foreach (ulong team in sourceTeams)
-            if (HoldsStaff(Capture(team, 0x800, "source team"))) throw new InvalidOperationException("Source team directly references this staff member");
-        Capture(staff.Address + (ulong)S.Job, 8, "staff contract pointer");
+        {
+            // The scan can span the next squad. Exempt only the exact appointment we already verified.
+            ulong known = managerSlot >= 0 ? employer + (ulong)managerSlot : 0;
+            int ignore = known >= team && known - team < 0x800 ? (int)(known - team) : -1;
+            if (HoldsStaff(Capture(team, 0x800, "source team"), ignore))
+                throw new InvalidOperationException("Source team directly references this staff member");
+        }
+        if (BitConverter.ToUInt64(Capture(staff.Address + (ulong)S.Job, 8, "staff contract pointer")) != contract)
+            throw new StaleObjectException("Staff contract changed");
         Capture(staff.Address + (ulong)S.Id, 4, "staff identity");
         var departments = new[]
         {
@@ -140,15 +347,29 @@ public sealed class StaffMoveService(IProcessMemory memory, OffsetProfile profil
             active.Add(name);
             sourceEntries[name] = (source, indices[0]);
         }
-        if (active.Count == 0) throw new InvalidOperationException("Staff is not in any supported source department");
+        if (!manager && job != 10 && active.Count == 0) throw new InvalidOperationException("Staff is not in any supported source department");
+        if (manager && active.Any(name => name != "Coaching"))
+            throw new InvalidOperationException("Source club directly references this staff member");
         if (retainDepartment && !active.Contains(job switch { 38 or 46 => "Medical", 62 => "Coaching", _ => "Scouting" }))
             throw new InvalidOperationException("Staff role does not match its department");
-        var targets = newJob is { } role ? new List<string> { DepartmentOf(role) } : active;
+        var targets = action != Appointment.Move || (position && (targetRole == 10 || targetRole == 16 && selected!.First)) ? new List<string>() :
+            newJob is { } role ? new List<string> { DepartmentOf(role) } : active;
+        bool replaceCoachingSlot = false;
         foreach (var name in targets)
         {
+            if (internalMove && active.Contains(name)) continue;
             int at = departments.Single(d => d.Item1 == name).Item2 ?? throw new InvalidOperationException("Missing staff department offset");
             var destination = ReadVector(to.Address + (ulong)at, "destination " + name);
-            if (destination.Pointers().Contains(staff.StaffAddress)) throw new InvalidOperationException("Destination already contains this staff member");
+            var destinationEntries = destination.Pointers();
+            if (destinationEntries.Contains(staff.StaffAddress)) throw new InvalidOperationException("Destination already contains this staff member");
+            int slot = counterpart == null ? -1 : Array.IndexOf(destinationEntries, counterpart.StaffAddress);
+            if (counterpart != null && slot >= 0)
+            {
+                replaceCoachingSlot = !position;
+                writes.Add(new(destination.Begin + (ulong)slot * 8, BitConverter.GetBytes(counterpart.StaffAddress),
+                    BitConverter.GetBytes(staff.StaffAddress), "swap coaching slot"));
+                continue;
+            }
             if (destination.Begin == 0 || (destination.End == destination.Capacity && K.StaffAllocationClasses is null))
             {
                 growth.Add(new(destination.Header, staff.StaffAddress, name));
@@ -184,12 +405,58 @@ public sealed class StaffMoveService(IProcessMemory memory, OffsetProfile profil
         }
         foreach (var (name, (source, index)) in sourceEntries)
         {
+            if (replaceCoachingSlot || internalMove && targets.Contains(name) ||
+                position && dismissing && job == 16 && !selected!.First && name == "Coaching" &&
+                !(internalMove && source.Pointers().Contains(counterpart!.StaffAddress))) continue;
             var entries = source.Pointers();
             int last = entries.Length - 1;
             if (index < last)
                 writes.Add(new(source.Begin + (ulong)index * 8, source.Items[(index * 8)..(last * 8)], source.Items[((index + 1) * 8)..], "source " + name + " shift"));
             writes.Add(new(source.Header + 8, BitConverter.GetBytes(source.End), BitConverter.GetBytes(source.End - 8), "source " + name + " end"));
             writes.Add(new(source.End - 8, source.Items[(last * 8)..], new byte[8], "source " + name + " last slot"));
+        }
+        if ((manager || dismissing || targetRole == 16) && gameDate is { } now)
+        {
+            bool leaving = action == Appointment.Dismiss;
+            void Set(ulong address, byte[] value, string label)
+            {
+                var before = Capture(address, value.Length, label);
+                if (!before.AsSpan().SequenceEqual(value)) writes.Add(new(address, before, value, label));
+            }
+            if ((!internalMove || dismissing) && S.PreviousTeam is { } lastTeam && S.PreviousClub is { } lastClub)
+            {
+                Set(staff.StaffAddress + (ulong)lastTeam, BitConverter.GetBytes(employer), "previous team");
+                Set(staff.Address + (ulong)lastClub, BitConverter.GetBytes(from.Address), "previous club");
+            }
+            byte[] today = [.. BitConverter.GetBytes((ushort)(now.DayOfYear | 0x7E00)), .. BitConverter.GetBytes((short)now.Year)];
+            if ((leaving || employer != destinationTeam || job != targetRole) &&
+                S.ManagerRecord is { } record && S.TenureStart is { } start && S.TenureTeam is { } teamAt)
+            {
+                var stats = BitConverter.ToUInt64(Capture(staff.StaffAddress + (ulong)record, 8, "manager record"));
+                if (stats != 0 && BitConverter.ToUInt64(Capture(stats, 8, "manager record owner")) == staff.Address &&
+                    BitConverter.ToUInt64(Capture(stats + (ulong)teamAt, 8, "tenure team")) == employer)
+                {
+                    bool ended = leaving || targetRole != 16 || selected?.First == false;
+                    Set(stats + (ulong)teamAt, BitConverter.GetBytes(ended ? 0UL : destinationTeam), "tenure team");
+                    Set(stats + (ulong)start, ended ? [1, 0, 0x6C, 7] : today, "tenure start");
+                }
+            }
+            if (leaving)
+            {
+                if (C.PlayerJoinedClub is { } at && profile.Relations is { } rel && S.JobPersonAnchor + at > rel.PlayerPerson)
+                    Set(staff.Address + (ulong)(S.JobPersonAnchor + at - rel.PlayerPerson), today, "departure date");
+                writes.Add(new(staff.Address + (ulong)S.Job, BitConverter.GetBytes(contract), new byte[8], "dismiss manager"));
+                return new(staff, from, to, contract, destinationTeam, ["Manager"], guards, writes);
+            }
+            if (expiry is { } until)
+            {
+                if (!CanCreateManagerContract) throw new InvalidOperationException("New manager contract unavailable");
+                var signing = new FreeStaffSigning(memory, profile, moduleBase).PlanContract(staff, to, 16,
+                    newWage ?? BitConverter.ToInt32(contractBytes, C.Wage), now, until, contract);
+                if (signing.Team != destinationTeam) throw new StaleObjectException("Manager appointment changed");
+                return new(staff, from, to, contract, destinationTeam, ["Manager"], guards, writes)
+                    { Signing = signing, SellerTeam = employer, NewWage = signing.Wage, ReviewedDate = now };
+            }
         }
         if (newJob is { } changedJob && changedJob != job)
         {
@@ -203,9 +470,17 @@ public sealed class StaffMoveService(IProcessMemory memory, OffsetProfile profil
             if (wage != oldWage) writes.Add(new(contract + (ulong)C.Wage, BitConverter.GetBytes(oldWage), BitConverter.GetBytes(wage), "contract wage"));
         }
         writes.Add(new(contract + (ulong)C.Team, BitConverter.GetBytes(employer), BitConverter.GetBytes(destinationTeam), "contract team"));
-        writes.Add(new(contract + (ulong)seniorAt, BitConverter.GetBytes(senior), BitConverter.GetBytes(destinationTeam), "contract senior team"));
-        if (gameDate is { Year: > 1900 and <= 2300 } date && C.Started is { } started)
+        writes.Add(new(contract + (ulong)seniorAt, BitConverter.GetBytes(senior), BitConverter.GetBytes(destinationTeams[0]), "contract senior team"));
+        if (!internalMove && gameDate is { Year: > 1900 and <= 2300 } date && C.Started is { } started)
         {
+            // IGE updates the person's club join date separately from the contract dates.
+            if ((manager || position) && C.PlayerJoinedClub is { } joined && profile.Relations is { } rel && S.JobPersonAnchor + joined > rel.PlayerPerson)
+            {
+                var address = staff.Address + (ulong)(S.JobPersonAnchor + joined - rel.PlayerPerson);
+                var previous = Capture(address, 4, "manager joined club");
+                byte[] today = [.. BitConverter.GetBytes((ushort)(date.DayOfYear | 0x7E00)), .. BitConverter.GetBytes((short)date.Year)];
+                if (!previous.AsSpan().SequenceEqual(today)) writes.Add(new(address, previous, today, "manager joined club"));
+            }
             foreach (int offset in new[] { started, C.JoinedDate }.Distinct())
             {
                 var old = memory.Read(contract + (ulong)offset, 4);
@@ -216,13 +491,25 @@ public sealed class StaffMoveService(IProcessMemory memory, OffsetProfile profil
                 if (!old.AsSpan().SequenceEqual(value)) writes.Add(new(contract + (ulong)offset, old, value, "contract date"));
             }
         }
-        return new(staff, from, to, contract, destinationTeam, targets, guards, writes) { NewJob = newJob, NewWage = newWage, Growth = growth };
+        return new(staff, from, to, contract, destinationTeam, targetRole == 16 ? ["Manager", .. targets] : targetRole == 10 ? ["Director of Football"] : targets, guards, writes)
+            { NewJob = newJob, NewWage = newWage, Growth = growth, ReviewedDate = gameDate };
     }
 
     /// <summary>Applies the plan and returns the plan as written; pass that one to <see cref="Undo"/>. A plan with
     /// <see cref="StaffMovePlan.Growth"/> needs <paramref name="allocate"/> (the game's heap) for the new department buffer.</summary>
     public StaffMovePlan Apply(StaffMovePlan plan, Func<int, ulong>? allocate = null)
     {
+        if (plan.Signing is { } signing)
+        {
+            if (allocate == null) throw new InvalidOperationException("New manager contract unavailable");
+            var staged = new FreeStaffSigning(memory, profile, moduleBase).Stage(signing, allocate, plan.Contract, plan.SellerTeam);
+            plan = plan with
+            {
+                Signing = null, NewContract = staged.Contract,
+                Guards = [.. plan.Guards, .. staged.Guards.Select(g => new StaffMoveGuard(g.Address, g.Expected, g.What))],
+                Writes = [.. plan.Writes, .. staged.Writes]
+            };
+        }
         if (plan.Growth.Count > 0)
         {
             if (allocate is null) throw new InvalidOperationException($"Destination {plan.Growth[0].Name} department is full");
@@ -244,7 +531,9 @@ public sealed class StaffMoveService(IProcessMemory memory, OffsetProfile profil
     void Change(StaffMovePlan plan, bool undo)
     {
         ValidateStaff(plan.Staff);
-        if (memory.ReadUInt64(plan.Staff.Address + (ulong)S.Job) != plan.Contract || memory.ReadUInt64(plan.Contract) != moduleBase + C.ContractVtableRva)
+        if (plan.OtherManager is { } other) ValidateStaff(other);
+        ulong expectedContract = undo && plan.NewContract != 0 ? plan.NewContract : plan.Contract;
+        if (memory.ReadUInt64(plan.Staff.Address + (ulong)S.Job) != expectedContract || memory.ReadUInt64(plan.Contract) != moduleBase + C.ContractVtableRva)
             throw new StaleObjectException("Staff contract changed");
         foreach (var guard in plan.Guards)
         {
@@ -273,6 +562,9 @@ public sealed class StaffMoveService(IProcessMemory memory, OffsetProfile profil
         }).Where(g => g.Expected.Length > 0).ToArray();
         var writes = (undo ? plan.Writes.Reverse() : plan.Writes)
             .Select(w => undo ? w with { Expected = w.Value, Value = w.Expected } : w).ToArray();
+        var writer = new StaffWriter(memory, profile, moduleBase);
+        using var primary = History.ChangeContext.GuardUndo(writer.UndoGuard(plan.Staff));
+        using var secondary = plan.OtherManager is { } second ? History.ChangeContext.GuardUndo(writer.UndoGuard(second)) : null;
         FutureTransferTransaction.Apply(memory, guards, writes);
     }
 
@@ -285,8 +577,9 @@ public sealed class StaffMoveService(IProcessMemory memory, OffsetProfile profil
 
     /// <summary>Roles a move can give, with the club department each lives in (measured over every club: staff of a role sit in one department vector).</summary>
     public static readonly byte[] SupportedJobs = [2, 20, 22, 26, 34, 60, 64, 12, 40, 48, 50, 14, 44, 58];
+    public static readonly byte[] DepartmentJobs = [.. SupportedJobs, 38, 46, 62, 86, 88];
 
-    public static string DepartmentOf(byte job) => job switch { 12 or 40 or 48 or 50 => "Medical", 14 or 44 or 58 => "Scouting", _ => "Coaching" };
+    public static string DepartmentOf(byte job) => job switch { 12 or 38 or 40 or 46 or 48 or 50 => "Medical", 14 or 44 or 58 or 86 or 88 => "Scouting", _ => "Coaching" };
 
     static bool SupportedJob(byte job) => job is 2 or 20 or 22 or 26 or 34 or 60 or 64 or 12 or 40 or 48 or 50 or 14 or 44 or 58;
 

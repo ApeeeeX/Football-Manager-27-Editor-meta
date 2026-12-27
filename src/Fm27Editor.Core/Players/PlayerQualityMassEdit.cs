@@ -42,16 +42,19 @@ public static class PlayerQualityMassEdit
         var current = repository.Reload(change.Player.Address);
         if (current is null || current.Id != change.Player.Id || Read(current, change.Field) != expected)
             throw new StaleObjectException("Player or field changed since the batch was prepared");
-        switch (change.Field)
+        writer.ApplyVerified(current, repository, staged =>
         {
-            case PlayerQuality.CurrentAbility: writer.SetCurrentAbility(current, value); break;
-            case PlayerQuality.PotentialAbility: writer.SetPotentialAbility(current, value); break;
-            case PlayerQuality.HomeReputation: writer.SetReputation(current, Reputation.Home, value); break;
-            case PlayerQuality.CurrentReputation: writer.SetReputation(current, Reputation.Current, value); break;
-            case PlayerQuality.WorldReputation: writer.SetReputation(current, Reputation.World, value); break;
-            case PlayerQuality.Height: writer.SetHeight(current, value); break;
-            default: throw new ArgumentException("Invalid mass edit field");
-        }
+            switch (change.Field)
+            {
+                case PlayerQuality.CurrentAbility: staged.SetCurrentAbility(current, value); break;
+                case PlayerQuality.PotentialAbility: staged.SetPotentialAbility(current, value); break;
+                case PlayerQuality.HomeReputation: staged.SetReputation(current, Reputation.Home, value); break;
+                case PlayerQuality.CurrentReputation: staged.SetReputation(current, Reputation.Current, value); break;
+                case PlayerQuality.WorldReputation: staged.SetReputation(current, Reputation.World, value); break;
+                case PlayerQuality.Height: staged.SetHeight(current, value); break;
+                default: throw new ArgumentException("Invalid mass edit field");
+            }
+        }, fresh => Read(fresh, change.Field) == value, change.Field.ToString());
         onWritten?.Invoke();
     }
 

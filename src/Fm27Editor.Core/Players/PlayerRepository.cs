@@ -93,15 +93,17 @@ public sealed class PlayerRepository(IProcessMemory memory, OffsetProfile profil
     }
 
     /// <summary>Re-reads one player, e.g. after a write or to refresh a stale snapshot.</summary>
-    public PlayerRecord? Reload(ulong address)
+    public PlayerRecord? Reload(ulong address) => Reload(address, null);
+
+    internal PlayerRecord? Reload(ulong address, PlayerReader? reader)
     {
-        var obj = new byte[profile.PlayerObjectSize];
+        Span<byte> obj = profile.PlayerObjectSize <= 4096 ? stackalloc byte[profile.PlayerObjectSize] : new byte[profile.PlayerObjectSize];
         if (!memory.TryRead(address, obj)) return null;
         ulong vt = BitConverter.ToUInt64(obj);
         if (!profile.PlayerVtableRvas.Any(v => moduleBase + v == vt)) return null;
         uint rva = (uint)(vt - moduleBase);
         if (!ReadSubtypeTail(address, rva, obj)) return null;
-        return new PlayerReader(memory, profile) { ModuleBase = moduleBase }.Decode(address, obj, rva);
+        return (reader ?? new PlayerReader(memory, profile) { ModuleBase = moduleBase }).Decode(address, obj, rva);
     }
 
     // Decode in canonical field order, without reading beyond the shorter record type.

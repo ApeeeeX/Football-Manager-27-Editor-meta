@@ -29,4 +29,23 @@ public class ClubBalanceFreezerTests
         Assert.Throws<StaleObjectException>(() => frozen.Reconcile(w.Memory, w.Profile, access));
         Assert.Equal(writes, w.Memory.Writes);
     }
+
+    [Fact]
+    public void Undo_of_balance_updates_only_the_frozen_club()
+    {
+        var world = new TestWorld();
+        const ulong club = 0x53000000, finance = 0x53020000;
+        var c = world.Memory.Map(club, 0x170);
+        TestWorld.Set64(c, 0, TestWorld.ModuleBase + 0x4CDA1F8);
+        BitConverter.GetBytes(868).CopyTo(c, 0xC);
+        TestWorld.Set64(c, 0x150, finance);
+        var f = world.Memory.Map(finance, 0x8B0);
+        TestWorld.Set64(f, 0, TestWorld.ModuleBase + 0x4CF0CC8);
+        BitConverter.GetBytes(1000).CopyTo(f, 0xC);
+        var clubs = new[] { new ClubBalanceFreezer(868, club, 1250, FreezeMode.Fixed) };
+        var entry = new History.ChangeEntry(finance + 12, BitConverter.GetBytes(1000), BitConverter.GetBytes(1250));
+        Assert.True(FreezeRunner.AdoptRestored([entry], [], [], clubs, world.Memory, world.Profile, TestWorld.ModuleBase));
+        Assert.Equal(1000, clubs[0].Value);
+        Assert.False(clubs[0].Reconcile(world.Memory, world.Profile, new ClubFieldAccess(world.Memory, world.Profile, TestWorld.ModuleBase)));
+    }
 }

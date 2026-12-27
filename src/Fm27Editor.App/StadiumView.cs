@@ -463,25 +463,26 @@ internal sealed class StadiumScreen(IScreenHost host)
         }
 
         var session = Host.Backend.Session;
-        var writer = session.StadiumWriter;
         var before = snapshot;
         var flags = draft.Flags.ToArray();
         var pendingOwner = draft.Owner;
         var pendingLocation = draft.Location;
         var pendingNearby = draft.Nearby;
-        ulong locationBefore = session.Stadiums.LocationPointer(s.Address), nearbyBefore = session.Stadiums.NearbyPointer(s.Address);
         write = () =>
         {
-            foreach (var (f, v) in fields) writer.SetField(s.Address, f, before[f], v);
-            if (seatColour is { } colour) writer.SetSeatColour(s, colour);
-            if (latitude is not null || longitude is not null) writer.SetCoordinates(s, latitude, longitude);
-            var current = s;
-            foreach (var (flag, on) in flags) { writer.SetFlag(current, flag, on); current = session.Stadiums.Reload(s.Address)!; }
-            if (intSize is { } requested) { writer.SetInternationalSize(current, requested.On ? (requested.Length, requested.Width) : null); current = session.Stadiums.Reload(s.Address)!; }
-            foreach (var (i, (c, roof, seats, tunnel)) in stands) writer.SetStand(current, i, c, roof, seats, tunnel);
-            if (pendingLocation is { } city) { writer.SetLocation(current, locationBefore, city.Address); current = session.Stadiums.Reload(s.Address)!; }
-            if (pendingNearby is { } near) { writer.SetNearby(current, nearbyBefore, near.Address); current = session.Stadiums.Reload(s.Address)!; }
-            if (pendingOwner is { } club) writer.SetOwner(current, club.Address);
+            session.StadiumWriter.ApplyPage(s, stands.Count > 0, writer =>
+            {
+                foreach (var (f, v) in fields) writer.SetField(s.Address, f, before[f], v);
+                if (seatColour is { } colour) writer.SetSeatColour(s, colour);
+                if (latitude is not null || longitude is not null) writer.SetCoordinates(s, latitude, longitude);
+                var current = s;
+                foreach (var (flag, on) in flags) current = writer.SetFlag(current, flag, on);
+                if (intSize is { } requested) writer.SetInternationalSize(s, requested.On ? (requested.Length, requested.Width) : null);
+                foreach (var (i, (c, roof, seats, tunnel)) in stands) writer.SetStand(s, i, c, roof, seats, tunnel);
+                if (pendingLocation is { } city) writer.SetLocation(s, s.LocationAddress, city.Address);
+                if (pendingNearby is { } near) writer.SetNearby(s, s.NearbyAddress, near.Address);
+                if (pendingOwner is { } club) writer.SetOwner(s, club.Address);
+            });
             return count;
         };
         return null;

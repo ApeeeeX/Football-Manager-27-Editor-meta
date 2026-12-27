@@ -15,11 +15,11 @@ public sealed partial class MainWindow
     internal IReadOnlyList<PlayerRecord> MassEditPlayers =>
         (grid.ItemsSource as System.Collections.IEnumerable)?.OfType<PlayerRecord>().ToArray() ?? [];
 
-    internal IReadOnlyList<StaffRecord> MassEditStaff => staffScreen.Rows.Select(r => r.Staff).ToArray();
+    internal IReadOnlyList<StaffRecord> MassEditStaff => staffScreen.Visible.Select(r => r.Staff).ToArray();
 
-    internal IReadOnlyList<ClubEntry> MassEditClubs => clubScreen.Rows.Select(r => r.Club).ToArray();
+    internal IReadOnlyList<ClubEntry> MassEditClubs => clubScreen.Visible.Select(r => r.Club).ToArray();
 
-    internal IReadOnlyList<NationRecord> MassEditNations => nationScreen.Rows.Select(r => r.Nation).ToArray();
+    internal IReadOnlyList<NationRecord> MassEditNations => nationScreen.Visible.Select(r => r.Nation).ToArray();
 
     internal void OpenMassEdit()
     {

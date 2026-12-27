@@ -34,7 +34,7 @@ public static class StaffWageMassEdit
 
     static void Write(StaffWageChange change, StaffRepository repository, StaffContractAccess contracts, int expected, int value, Action? onWritten)
     {
-        var person = repository.Reload(change.Staff.Address);
+        var person = repository.ReloadSame(change.Staff);
         if (person is null || person.Id != change.Staff.Id || person.StaffAddress != change.Staff.StaffAddress)
             throw new StaleObjectException("Staff identity changed");
         var contract = contracts.Read(person);

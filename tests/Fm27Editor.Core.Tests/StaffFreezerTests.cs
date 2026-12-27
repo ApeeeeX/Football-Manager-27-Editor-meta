@@ -110,4 +110,19 @@ public class StaffFreezerTests
         Assert.True(all.Count > 10);
         Assert.All(all, a => Assert.Equal(FreezeMode.Fixed, a.Mode));
     }
+
+    [Fact]
+    public void Undo_of_staff_ability_keeps_the_restored_value_on_the_next_tick()
+    {
+        var repo = new StaffRepository(_w.Memory, _w.Profile, TestWorld.ModuleBase);
+        var staff = repo.Reload(Person)!;
+        var frozen = FrozenStaff.Capture(staff, FrozenStaff.AllAttributes(staff));
+        Assert.True(_w.Memory.TryWrite(Obj + 0xDA, [170, 0]));
+        Assert.True(FreezeRunner.AdoptRestored([new History.ChangeEntry(Obj + 0xDA, [170, 0], [188, 0])],
+            [], [frozen], [], _w.Memory, _w.Profile, TestWorld.ModuleBase));
+        Assert.Equal<short?>(170, frozen.CurrentAbility);
+        Assert.Equal(0, frozen.Reconcile(repo, new StaffWriter(_w.Memory, _w.Profile, TestWorld.ModuleBase)));
+        var after = repo.Reload(Person)!;
+        Assert.Equal((170, 195), ((int)after.CurrentAbility, (int)after.PotentialAbility));
+    }
 }

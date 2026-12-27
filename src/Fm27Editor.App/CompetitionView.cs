@@ -614,7 +614,6 @@ internal sealed class CompetitionScreen(IScreenHost host)
         write = () => 0;
         var d = state.Draft;
         var session = Host.Backend.Session;
-        var writer = session.CompetitionWriter;
 
         if (d.ClassificationEnabled is not null && d.Positions is { Count: > 0 }) return Loc.S("Save prize amounts before changing Enabled");
 
@@ -692,9 +691,9 @@ internal sealed class CompetitionScreen(IScreenHost host)
             if (!DateSetting.TryParse(dateText.Trim(), out var parsedDate)) return Loc.F("VAR date must be {0} or empty", DateSetting.Hint);
             varFromDate = parsedDate;
         }
-        var detailWrites = new List<Action<CompetitionDetails>>();
-        if (d.UsesExtraOfficials is { } extraOfficials) detailWrites.Add(snap => writer.SetUsesExtraOfficials(record, snap, extraOfficials));
-        if (d.SeatedStadiumsOnly is { } seatedOnly) detailWrites.Add(snap => writer.SetSeatedStadiumsOnly(record, snap, seatedOnly));
+        var detailWrites = new List<Action<CompetitionWriter, CompetitionDetails>>();
+        if (d.UsesExtraOfficials is { } extraOfficials) detailWrites.Add((writer, snap) => writer.SetUsesExtraOfficials(record, snap, extraOfficials));
+        if (d.SeatedStadiumsOnly is { } seatedOnly) detailWrites.Add((writer, snap) => writer.SetSeatedStadiumsOnly(record, snap, seatedOnly));
         var varEdits = new List<(CompetitionVarField Field, byte Value)>();
         if (d.VarType is { } vt) varEdits.Add((CompetitionVarField.Type, vt));
         if (d.VarTvOnly is { } tv) varEdits.Add((CompetitionVarField.TvOnly, tv ? (byte)1 : (byte)0));
@@ -704,36 +703,40 @@ internal sealed class CompetitionScreen(IScreenHost host)
         {
             steps.Clear();
             var c = record;
-            if (reputation is { } rep)
-            {
-                if (rep != c.Reputation) steps.Add($"reputation {c.Reputation} → {rep}");
-                writer.SetReputation(c, rep);
-            }
-            if (substitution is { } subs)
-            {
-                if (subs != c.SubstitutionRules) steps.Add($"substitution rules 0x{c.SubstitutionRules:X2} → 0x{subs:X2}");
-                writer.SetSubstitutionRules(c, subs);
-            }
-            if (detailWrites.Count > 0)
-            {
-                var snapshot = state.Details ?? throw new InvalidOperationException("Competition detail snapshot is unavailable");
-                foreach (var action in detailWrites) action(snapshot);
-                steps.Add("competition details");
-            }
-            foreach (var (argb, current, slot, name) in colours)
-            {
-                if (argb == current) continue;
-                steps.Add($"{name} #{current:X8} → #{argb:X8}");
-                writer.SetColour(c, slot, argb);
-                c = session.Competitions.Reload(c.Address) ?? c;
-            }
-            foreach (var (target, current, isStart, name) in winterDates)
-            {
-                if (target == current) continue;
-                steps.Add($"{name} {(current is { } was ? DateSetting.Format(was) : "none")} → {(target is { } will ? DateSetting.Format(will) : "none")}");
-                writer.SetWinterBallDate(c, isStart, target);
-                c = session.Competitions.Reload(c.Address) ?? c;
-            }
+            var stagedSteps = new List<string>();
+            if (reputation != null || substitution != null || detailWrites.Count > 0 || colours.Count > 0 || winterDates.Count > 0)
+                session.CompetitionWriter.ApplyPage(c, writer =>
+                {
+                    if (reputation is { } rep)
+                    {
+                        if (rep != c.Reputation) stagedSteps.Add($"reputation {c.Reputation} → {rep}");
+                        writer.SetReputation(c, rep);
+                    }
+                    if (substitution is { } subs)
+                    {
+                        if (subs != c.SubstitutionRules) stagedSteps.Add($"substitution rules 0x{c.SubstitutionRules:X2} → 0x{subs:X2}");
+                        writer.SetSubstitutionRules(c, subs);
+                    }
+                    if (detailWrites.Count > 0)
+                    {
+                        var snapshot = state.Details ?? throw new InvalidOperationException("Competition detail snapshot is unavailable");
+                        foreach (var action in detailWrites) action(writer, snapshot);
+                        stagedSteps.Add("competition details");
+                    }
+                    foreach (var (argb, current, slot, name) in colours)
+                    {
+                        if (argb == current) continue;
+                        stagedSteps.Add($"{name} #{current:X8} → #{argb:X8}");
+                        writer.SetColour(c, slot, argb);
+                    }
+                    foreach (var (target, current, isStart, name) in winterDates)
+                    {
+                        if (target == current) continue;
+                        stagedSteps.Add($"{name} {(current is { } was ? DateSetting.Format(was) : "none")} → {(target is { } will ? DateSetting.Format(will) : "none")}");
+                        writer.SetWinterBallDate(c, isStart, target);
+                    }
+                });
+            steps.AddRange(stagedSteps);
             if (prizeEdits.Count > 0)
             {
                 var snapshot = state.Prize ?? throw new InvalidOperationException("Prize money snapshot is unavailable");

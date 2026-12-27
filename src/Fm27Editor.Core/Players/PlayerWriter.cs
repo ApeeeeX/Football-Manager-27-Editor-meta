@@ -18,6 +18,34 @@ public sealed class PlayerWriter(IProcessMemory memory, OffsetProfile profile, u
         batch.Commit();
     }
 
+    public void ApplyPage(PlayerRecord player, Action<PlayerPage> stage, Action verify)
+    {
+        var batch = new MemoryWriteBatch(memory, coalesceAdjacentWrites: false);
+        ValidateIdentity(batch, player);
+        var page = new PlayerPage(batch, profile, moduleBase, player);
+        stage(page);
+        using var guard = History.ChangeContext.GuardUndo(UndoGuard(player));
+        batch.Commit(() =>
+        {
+            ValidateIdentity(memory, player);
+            page.Verify(memory);
+            verify();
+        }, () => ValidateIdentity(memory, player));
+    }
+
+    public PlayerRecord ApplyVerified(PlayerRecord player, PlayerRepository repository, Action<PlayerWriter> stage,
+        Func<PlayerRecord, bool> matches, string field)
+    {
+        PlayerRecord fresh = null!;
+        ApplyPage(player, page => stage(page.Writer), () =>
+        {
+            fresh = repository.Reload(player.Address) ?? throw new StaleObjectException("Player disappeared after writing");
+            if (fresh.Id != player.Id || fresh.VtableRva != player.VtableRva || !matches(fresh))
+                throw new StaleObjectException($"Player field verification failed: {field}");
+        });
+        return fresh;
+    }
+
     public void SetAttribute(PlayerRecord player, PlayerAttribute attribute, int display)
     {
         RequireRange(display, 1, 20, attribute.ToString());
@@ -64,7 +92,8 @@ public sealed class PlayerWriter(IProcessMemory memory, OffsetProfile profile, u
         {
             Reputation.Home => (profile.Fields.HomeReputation, player.HomeReputation),
             Reputation.Current => (profile.Fields.CurrentReputation, player.CurrentReputation),
-            _ => (profile.Fields.WorldReputation, player.WorldReputation),
+            Reputation.World => (profile.Fields.WorldReputation, player.WorldReputation),
+            _ => throw new ArgumentOutOfRangeException(nameof(kind)),
         };
         WriteGuarded(player, offset, Int16(current), Int16((short)value));
     }
@@ -80,6 +109,8 @@ public sealed class PlayerWriter(IProcessMemory memory, OffsetProfile profile, u
     public void SetDateOfBirth(PlayerRecord player, DateOnly date)
     {
         RequireRange(date.Year, 1900, 2100, "Birth year");
+        if (player.GameDate is { } today && date > today)
+            throw new ArgumentOutOfRangeException(nameof(date), "Birth date is after the game date");
         if (player.DateOfBirth is not { } current)
             throw new StaleObjectException($"0x{player.Address:X} has no readable birth date to compare against");
         WriteGuarded(player, profile.Fields.DateOfBirth, Date(current), Date(date));
@@ -94,14 +125,31 @@ public sealed class PlayerWriter(IProcessMemory memory, OffsetProfile profile, u
         if (value < min || value > max) throw new ArgumentOutOfRangeException(field, value, $"{field} must be {min}-{max}");
     }
 
+    // History can outlive the page, its temporary memory and the full player snapshot.
+    public Action<IProcessMemory> UndoGuard(PlayerRecord player)
+    {
+        var address = player.Address;
+        var vtable = player.VtableRva;
+        var id = player.Id;
+        return source => ValidateIdentity(source, address, vtable, id);
+    }
+
+    public void ValidateIdentity(IProcessMemory source, PlayerRecord player) =>
+        ValidateIdentity(source, player.Address, player.VtableRva, player.Id);
+
+    void ValidateIdentity(IProcessMemory source, ulong address, uint vtable, int? id)
+    {
+        ulong vt = source.ReadUInt64(address);
+        if (!profile.PlayerVtableRvas.Contains(vtable) || vt != moduleBase + vtable)
+            throw new StaleObjectException($"0x{address:X} is no longer a player object");
+        if (profile.Fields.Id is { } idOffset && id is > 0 &&
+            BitConverter.ToInt32(source.Read(address + (ulong)profile.PlayerOffset(vtable, idOffset), 4)) != id)
+            throw new StaleObjectException($"Player identity at 0x{address:X} changed");
+    }
+
     void WriteGuarded(PlayerRecord player, int offset, byte[] expected, byte[] value)
     {
-        ulong vt = memory.ReadUInt64(player.Address);
-        if (!profile.PlayerVtableRvas.Any(v => moduleBase + v == vt) || vt != moduleBase + player.VtableRva)
-            throw new StaleObjectException($"0x{player.Address:X} is no longer a player object");
-        if (profile.Fields.Id is { } idOffset && player.Id is > 0 &&
-            BitConverter.ToInt32(memory.Read(player.Address + (ulong)profile.PlayerOffset(player.VtableRva, idOffset), 4)) != player.Id)
-            throw new StaleObjectException($"Player identity at 0x{player.Address:X} changed");
+        ValidateIdentity(memory, player);
         ulong address = checked(player.Address + (ulong)profile.PlayerOffset(player.VtableRva, offset));
         var current = memory.Read(address, expected.Length);
         if (!current.AsSpan().SequenceEqual(expected))

@@ -38,9 +38,12 @@ public static class PlayerRatingMassEdit
         var current = repository.Reload(change.Player.Address);
         if (current is null || current.Id != change.Player.Id || Read(current, change.Field) != expected)
             throw new StaleObjectException("Player or rating changed since the batch was prepared");
-        if (change.Field.Position is { } position) writer.SetPosition(current, position, value);
-        else if (change.Field.Personality is { } personality) writer.SetPersonality(current, personality, value);
-        else throw new ArgumentException("Invalid mass edit field");
+        writer.ApplyVerified(current, repository, staged =>
+        {
+            if (change.Field.Position is { } position) staged.SetPosition(current, position, value);
+            else if (change.Field.Personality is { } personality) staged.SetPersonality(current, personality, value);
+            else throw new ArgumentException("Invalid mass edit field");
+        }, fresh => Read(fresh, change.Field) == value, change.Field.ToString());
         onWritten?.Invoke();
     }
 

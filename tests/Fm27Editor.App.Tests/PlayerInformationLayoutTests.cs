@@ -45,18 +45,7 @@ public sealed class PlayerInformationLayoutTests : IDisposable
                 mainWindow.Close();
             }
 
-            var host = new Grid
-            {
-                ColumnDefinitions =
-                {
-                    new ColumnDefinition(GridLength.Auto),
-                    new ColumnDefinition(1, GridUnitType.Star) { MinWidth = 144 },
-                    new ColumnDefinition(1, GridUnitType.Star) { MinWidth = 144 },
-                    new ColumnDefinition(1, GridUnitType.Star) { MinWidth = 144 },
-                },
-                ColumnSpacing = 6,
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-            };
+            var host = MainWindow.InformationColumns();
 
             var (personal, natInfoCombo) = BuildPersonalCard();
             personal.Width = 262;

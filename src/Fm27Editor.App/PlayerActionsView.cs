@@ -296,7 +296,7 @@ public sealed partial class MainWindow
                 }
 
                 var report = RunBulkVoid(backend.Edits, list, actionName, action, RegisterPlayerLabels);
-                onStatus?.Invoke(report.FormatStatus(actionName));
+                onStatus?.Invoke((report.Changed == 0 && report.Failures.Count == 0 ? Loc.S(actionName) + " · " : "") + report.FormatStatus(actionName));
 
                 if (report.Changed > 0)
                     onApplied?.Invoke();
@@ -390,7 +390,7 @@ public sealed partial class MainWindow
                 var list = getSelectedPlayers?.Invoke() ?? [];
                 if (list.Count == 0) { onStatus?.Invoke(Loc.S("No players selected")); return; }
                 var report = RunBulk(backend.Edits, list, actionName, preset, RegisterPlayerLabels);
-                onStatus?.Invoke(report.FormatStatus(actionName));
+                onStatus?.Invoke((report.Changed == 0 && report.Failures.Count == 0 ? Loc.S(actionName) + " · " : "") + report.FormatStatus(actionName));
                 if (report.Changed > 0) onApplied?.Invoke();
                 return;
             }
