@@ -108,6 +108,7 @@ public sealed partial class MainWindow : Window
     int activePosMinRating = 15;
     bool activeMatchAnyPosition;
     bool? activeExcludeLoanedPlayers;
+    IReadOnlyList<string> activeOrConditions = [];
     bool activeForeignQuotaOnly;
     readonly ForeignQuotaSearchCache foreignQuotaCache = new();
     IReadOnlyList<ClubEntry>? loanClubSource;
@@ -461,6 +462,7 @@ public sealed partial class MainWindow : Window
                 activePosMinRating = Math.Clamp(preset.PositionMinRating, 1, 20);
                 activeMatchAnyPosition = preset.MatchAnyPosition;
                 activeExcludeLoanedPlayers = preset.ExcludeLoanedPlayers;
+                activeOrConditions = preset.OrConditions ?? [];
                 activeForeignQuotaOnly = false;
                 activeAttrThresholds.Clear();
                 activeAttrThresholds.AddRange(preset.AttributeThresholds);
@@ -516,6 +518,7 @@ public sealed partial class MainWindow : Window
         activePosMinRating = 15;
         activeMatchAnyPosition = false;
         activeExcludeLoanedPlayers = null;
+        activeOrConditions = [];
         activeForeignQuotaOnly = false;
         activeAttrThresholds.Clear();
         activeRelationships.Clear();
@@ -619,6 +622,7 @@ public sealed partial class MainWindow : Window
             activePosMinRating = dialog.ResultPositionMinRating;
             activeMatchAnyPosition = dialog.ResultMatchAnyPosition;
             activeExcludeLoanedPlayers = dialog.ResultExcludeLoanedPlayers;
+            activeOrConditions = dialog.ResultOrConditions;
             activeForeignQuotaOnly = false;
             activeAttrThresholds.Clear();
             activeAttrThresholds.AddRange(dialog.ResultThresholds);
@@ -1231,6 +1235,7 @@ public sealed partial class MainWindow : Window
 
     PlayerFilter BuildCurrentFilter() => new()
     {
+        OrConditions = activeOrConditions,
         NameQuery = search.Text,
         Club = activeClub,
         Nationality = activeNationality,

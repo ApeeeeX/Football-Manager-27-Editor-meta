@@ -43,6 +43,7 @@ public enum ContractStatusFilter
 
 public sealed record PlayerFilter
 {
+    public IReadOnlyList<string> OrConditions { get; init; } = [];
     public string? NameQuery { get; init; }
     public string? Club { get; init; }
     public string? Nationality { get; init; }
@@ -111,6 +112,7 @@ public sealed record FilterPreset(
     IReadOnlyList<PlayerPosition>? Positions = null,
     int PositionMinRating = 15)
 {
+    public IReadOnlyList<string>? OrConditions { get; init; }
     public bool MatchAnyPosition { get; init; }
     public bool? ExcludeLoanedPlayers { get; init; }
     public bool ForeignQuotaOnly { get; init; }
@@ -313,6 +315,13 @@ public sealed class PlayersModule : IEditorModule
 
     public bool MatchesFilter(PlayerRecord p, PlayerFilter filter)
     {
+        if (filter.OrConditions.Count > 0)
+        {
+            var (common, conditions) = PlayerSearchConditions.CachedSplit(filter);
+            if (!MatchesFilter(p, common)) return false;
+            return PlayerSearchConditions.Evaluate(conditions.Select(c =>
+                (filter.OrConditions.Contains(c.Key), MatchesFilter(p, c.Filter))));
+        }
         if (filter.ExcludeLoanedPlayers == true && filter.TeamClubs is { } clubs
             && p.PlayingTeamAddress is > 0 && p.ContractTeamAddress is > 0
             && clubs.TryGetValue(p.PlayingTeamAddress.Value, out var playingClub)

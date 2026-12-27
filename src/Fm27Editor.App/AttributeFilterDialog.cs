@@ -395,6 +395,7 @@ public sealed partial class AttributeFilterDialog : Window
     {
         Title = Loc.S(fmLike ? "FM like Search" : "Advanced Search");
         isFmLike = fmLike;
+        if (fmLike) foreach (var key in initialFilter.OrConditions) fmOrConditions.Add(key);
         excludeLoaned.IsChecked = initialFilter.ExcludeLoanedPlayers ?? (fmLike ? true : null);
         excludeLoaned.IsThreeState = !fmLike;
         this.showMca = showMca;
@@ -537,7 +538,7 @@ public sealed partial class AttributeFilterDialog : Window
         minRoleScoreBox.Text = initialFilter.MinRoleScore?.ToString("0.#", Inv) ?? "";
         roleFilterCombo.SelectionChanged += (_, _) => { if (!updatingControls) UpdateSummary(); };
         minRoleScoreBox.TextChanged += (_, _) => { if (!updatingControls) UpdateSummary(); };
-        posMinRatingInput.Value = Math.Clamp(initialFilter.PositionMinRating, 1, 20);
+        posMinRatingInput.Value = fmLike && initialFilter.Positions.Count == 0 ? FmDefaultPositionRating : Math.Clamp(initialFilter.PositionMinRating, 1, 20);
         positionMatchMode.ItemsSource = new[] { Loc.S("Any position (OR)"), Loc.S("All positions (AND)") };
         positionMatchMode.SelectedIndex = initialFilter.Positions.Count == 0 || initialFilter.MatchAnyPosition ? 0 : 1;
 
@@ -547,6 +548,12 @@ public sealed partial class AttributeFilterDialog : Window
         var bottomBar = BuildBottomBar();
         DockPanel.SetDock(bottomBar, Dock.Bottom);
         root.Children.Add(bottomBar);
+
+        foreach (var tb in new[] { nameQueryBox, minAgeBox, maxAgeBox, minCaBox, maxCaBox, minMcaBox, maxMcaBox, minPaBox, maxPaBox })
+            tb.PropertyChanged += (_, e) =>
+            {
+                if (e.Property == TextBox.TextProperty && !updatingControls) UpdateSummary();
+            };
 
         if (fmLike)
         {
@@ -613,9 +620,6 @@ public sealed partial class AttributeFilterDialog : Window
 
         Content = root;
         SelectScope(initialScope switch { "Coach" => 1, "Club" => 2, "Nation" => 3, _ => 0 });
-
-        foreach (var tb in new[] { nameQueryBox, minAgeBox, maxAgeBox, minCaBox, maxCaBox, minMcaBox, maxMcaBox, minPaBox, maxPaBox })
-            tb.TextChanged += (_, _) => { if (!updatingControls) UpdateSummary(); };
 
         RefreshPresetCombo(activePresetName);
         SyncAllRowsFromStaged();
@@ -793,6 +797,8 @@ public sealed partial class AttributeFilterDialog : Window
                 minPaBox.Text = chosen.MinPa?.ToString() ?? "";
                 maxPaBox.Text = chosen.MaxPa?.ToString() ?? "";
                 posMinRatingInput.Value = Math.Clamp(chosen.PositionMinRating, 1, 20);
+                fmOrConditions.Clear();
+                if (isFmLike) foreach (var key in chosen.OrConditions ?? []) fmOrConditions.Add(key);
                 positionMatchMode.SelectedIndex = chosen.MatchAnyPosition ? 0 : 1;
                 excludeLoaned.IsChecked = chosen.ExcludeLoanedPlayers ?? (isFmLike ? true : null);
                 contractTypeCombo.SelectedIndex = Math.Max(0, Array.FindIndex(ContractTypeOptions, o => o.Value == chosen.ContractType));
@@ -882,6 +888,7 @@ public sealed partial class AttributeFilterDialog : Window
                 ResultPositions,
                 ResultPositionMinRating)
             {
+                OrConditions = ResultOrConditions,
                 MatchAnyPosition = ResultMatchAnyPosition,
                 ExcludeLoanedPlayers = ResultExcludeLoanedPlayers,
                 ForeignQuotaOnly = ResultForeignQuotaOnly,
@@ -1846,7 +1853,8 @@ public sealed partial class AttributeFilterDialog : Window
             maxPaBox.Text = "";
             roleFilterCombo.SelectedIndex = 0;
             minRoleScoreBox.Text = "";
-            posMinRatingInput.Value = 15;
+            posMinRatingInput.Value = isFmLike ? FmDefaultPositionRating : 15;
+            fmOrConditions.Clear();
             positionMatchMode.SelectedIndex = 0;
             excludeLoaned.IsChecked = isFmLike ? true : null;
             updatingControls = false;
