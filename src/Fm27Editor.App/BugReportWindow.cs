@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Threading;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Fm27Editor.Core.Diagnostics;
@@ -112,8 +114,8 @@ public sealed partial class MainWindow
         var privacy = new TextBlock
         {
             Width = 460, TextWrapping = TextWrapping.Wrap, Foreground = UiKit.TextSecondary, FontSize = 12,
-            Text = Loc.T("Includes recent logs, in-game names, IDs, edits and errors. No save or automatic upload. Check the ZIP before sharing.",
-                "Gồm log gần đây, tên trong game, ID, thay đổi và lỗi. Không kèm save và không tự gửi. Kiểm tra ZIP trước khi gửi.")
+            Text = Loc.T("Includes recent logs, names, IDs, edits and errors. Saves are optional and may contain personal data. Nothing is uploaded automatically.",
+                "Gồm log, tên, ID, thay đổi và lỗi. Save có thể chứa dữ liệu cá nhân và chỉ đính kèm khi bạn đồng ý. Không tự gửi.")
         };
         var description = new TextBox
         {
@@ -132,6 +134,110 @@ public sealed partial class MainWindow
             Foreground = UiKit.TextSecondary, FontSize = 12
         };
         string? folder = null;
+        var include = new CheckBox { Content = Loc.T("Find a fresh local save for a private report", "Tìm bản lưu mới để gửi báo lỗi riêng") };
+        var hint = new TextBlock { Width = 460, TextWrapping = TextWrapping.Wrap, Foreground = UiKit.TextSecondary, FontSize = 12 };
+        var copy = new Button { Content = Loc.T("Copy name", "Sao chép tên") };
+        var check = new Button { Content = Loc.T("Check again", "Kiểm tra lại") };
+        var findButtons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { copy, check }, IsVisible = false };
+        var confirm = new CheckBox { IsVisible = false, Content = Loc.T("This is my current save. Include it in the ZIP.", "Đúng save đang chơi. Đính kèm vào ZIP.") };
+        var attachmentPanel = new StackPanel { Spacing = 4, Children = { include, hint, findButtons, confirm } };
+        ReportSave? request = null;
+        ReportSave.Preview? preview = null;
+        Action? validate = null;
+        bool busy = false, checking = false;
+        bool supported = backend.State.Status == ConnectionStatus.Connected && !backend.SaveChanged &&
+            backend.Session.Profile.GameUiRva != null && Path.GetFileName(backend.Session.Game.ExePath) != "Football Manager Touch";
+        include.IsEnabled = supported;
+        if (!supported) hint.Text = Loc.T("Local save verification requires a connected desktop career. You can still send logs.",
+            "Cần kết nối với save FM bản đầy đủ để xác minh file. Bạn vẫn có thể gửi log.");
+        void ResetApproval()
+        {
+            preview = null;
+            confirm.IsChecked = false;
+            confirm.IsVisible = false;
+            create.IsEnabled = include.IsChecked != true;
+        }
+        void Instructions(ReportSave ticket)
+        {
+            hint.Text = Loc.T("In FM, use Save As → Local in the default games folder. Keep the original and name the copy ",
+                "Trong FM, chọn Save As → Local ở thư mục games mặc định. Giữ bản gốc và đặt tên bản sao là ") + ticket.CopyName +
+                Loc.T(". Return here after saving. A regular local Save also works if FM refreshes its file path.",
+                    ". Quay lại đây khi lưu xong. Có thể dùng Save thông thường nếu FM cập nhật đường dẫn.");
+        }
+        async Task FindSave()
+        {
+            if (busy || checking || request is not { } ticket || validate is not { } guard) return;
+            checking = true;
+            ResetApproval();
+            check.IsEnabled = false;
+            try
+            {
+                guard();
+                var match = await Task.Run(ticket.Find);
+                if (match == null && request == ticket)
+                {
+                    // Give FM time to close a just-written file. No persistent watcher or polling.
+                    await Task.Delay(2100);
+                    if (ticket != request) return;
+                    match = await Task.Run(ticket.Find);
+                }
+                if (ticket != request) return;
+                guard();
+                if (match == null)
+                {
+                    Instructions(ticket);
+                    hint.Text += Loc.T(" No fresh local copy yet. Wait a few seconds and check again.",
+                        " Chưa thấy bản mới. Chờ vài giây rồi kiểm tra lại.");
+                    return;
+                }
+                preview = match;
+                hint.Text = $"{Path.GetFileName(match.Path)} · {match.Bytes / 1048576d:N1} MiB · {match.WrittenUtc.ToLocalTime():g}" +
+                    Loc.T("\nOnly the saved state is included. Share privately, never on a public issue.",
+                        "\nChỉ gồm dữ liệu đã lưu. Hãy gửi riêng, tránh đăng lên issue công khai.");
+                confirm.IsVisible = true;
+            }
+            catch (Exception)
+            {
+                if (ticket == request) hint.Text = Loc.T("Cannot verify one current save. Uncheck to send logs or reconnect and try again.",
+                    "Không xác minh được một save duy nhất. Bỏ chọn để gửi log hoặc kết nối lại.");
+            }
+            finally { check.IsEnabled = true; checking = false; }
+        }
+        include.IsCheckedChanged += (_, _) =>
+        {
+            request = null;
+            validate = null;
+            ResetApproval();
+            hint.Text = "";
+            findButtons.IsVisible = false;
+            if (include.IsChecked != true) return;
+            try
+            {
+                var session = backend.Session;
+                var date = backend.GameDate ?? throw new SaveChangedException();
+                validate = () =>
+                {
+                    if (backend.SaveChanged || backend.Session != session || backend.GameDate != date) throw new SaveChangedException();
+                    session.LoadState.EnsureWritable();
+                };
+                validate();
+                request = new ReportSave();
+                Instructions(request);
+                findButtons.IsVisible = true;
+            }
+            catch (Exception) { hint.Text = Loc.T("Reconnect to FM or uncheck to send logs.", "Kết nối lại FM hoặc bỏ chọn để gửi log."); }
+        };
+        confirm.IsCheckedChanged += (_, _) => create.IsEnabled = confirm.IsChecked == true && preview != null;
+        copy.Click += async (_, _) =>
+        {
+            try
+            {
+                if (request != null && TopLevel.GetTopLevel(copy)?.Clipboard is { } clipboard)
+                    await clipboard.SetTextAsync(request.CopyName);
+            }
+            catch (Exception) { if (request != null) Instructions(request); }
+        };
+        check.Click += async (_, _) => await FindSave();
         void Open(string path)
         {
             try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); }
@@ -142,7 +248,12 @@ public sealed partial class MainWindow
         create.Click += async (_, _) =>
         {
             if (FlightRecorder.Current is not { } recorder) { result.Text = Loc.S("No log is available for this run."); return; }
-            create.IsEnabled = false;
+            var approved = include.IsChecked == true && confirm.IsChecked == true ? preview : null;
+            if (include.IsChecked == true && approved == null) return;
+            busy = true;
+            attachmentPanel.IsEnabled = create.IsEnabled = false;
+            channels.IsVisible = openFolder.IsVisible = false;
+            result.Text = Loc.T("Creating ZIP…", "Đang tạo ZIP…");
             try
             {
                 string text = description.Text ?? "";
@@ -154,14 +265,32 @@ public sealed partial class MainWindow
                 string target = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
                 if (string.IsNullOrWhiteSpace(target)) target = recorder.Directory;
                 string version = typeof(MainWindow).Assembly.GetName().Version?.ToString() ?? "dev";
-                string zip = await Task.Run(() => BugReport.Create(recorder, target, text, version, state, edits));
+                (ReportSave Request, ReportSave.Preview Approved, Action CheckSession)? save = null;
+                if (approved != null)
+                {
+                    var guard = validate!;
+                    save = (request!, approved, () => Dispatcher.UIThread.Invoke(guard));
+                    target = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Fm27Editor", "PrivateReports");
+                    state.Add($"Local save included, last written UTC {approved.WrittenUtc:O}");
+                }
+                string zip = await Task.Run(() => BugReport.Create(recorder, target, text, version, state, edits, save: save));
                 folder = target;
                 channels.IsVisible = true;
-                result.Text = Loc.T("ZIP ready. Choose one option below and attach this file manually.", "Đã tạo ZIP. Chọn một trong hai cách bên dưới rồi tự đính kèm file này.") + "\n" + zip;
+                github.IsVisible = approved == null;
+                result.Text = (approved == null ? Loc.T("Logs ZIP ready. Attach it manually.", "Đã tạo ZIP chỉ gồm báo cáo. Hãy tự đính kèm.")
+                    : Loc.T("Private ZIP includes your save. Email it or share a restricted link if too large.", "ZIP riêng có kèm save. Gửi qua email hoặc dùng liên kết giới hạn quyền nếu file quá lớn.")) + "\n" + zip;
                 openFolder.IsVisible = true;
             }
-            catch (Exception ex) { result.Text = UserMessage.For(ex); }
-            finally { create.IsEnabled = true; }
+            catch (Exception ex) { result.Text = approved == null ? UserMessage.For(ex) :
+                Loc.T("Private ZIP failed. Check the save, available space and connection, or send logs only.",
+                    "Không tạo được ZIP riêng. Kiểm tra save, dung lượng trống và kết nối hoặc chỉ gửi log."); }
+            finally
+            {
+                busy = false;
+                attachmentPanel.IsEnabled = true;
+                if (approved != null) include.IsChecked = false;
+                create.IsEnabled = true;
+            }
         };
         openFolder.Click += (_, _) =>
         {
@@ -170,12 +299,13 @@ public sealed partial class MainWindow
         var buttons = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 8, LineSpacing = 6, Width = 460, Children = { create, openFolder } };
         var window = new Window
         {
-            Title = Loc.S("Report a problem"), SizeToContent = SizeToContent.WidthAndHeight, CanResize = false,
+            Title = Loc.S("Report a problem"), SizeToContent = SizeToContent.WidthAndHeight, MaxHeight = 680, CanResize = false,
             WindowStartupLocation = WindowStartupLocation.CenterOwner, Background = UiKit.WindowBg,
-            Content = new StackPanel { Margin = new Thickness(20), Spacing = 12, Children = { intro, description, privacy, buttons, result, channels, mail } },
+            Content = new ScrollViewer { Content = new StackPanel { Margin = new Thickness(20), Spacing = 10, Children = { intro, description, privacy, attachmentPanel, buttons, result, channels, mail } } },
         };
         bugWindow = window;
-        window.Closed += (_, _) => bugWindow = null;
+        window.Activated += async (_, _) => { if (preview == null) await FindSave(); };
+        window.Closed += (_, _) => { request = null; bugWindow = null; };
         _ = window.ShowDialog(owner);
     }
 }

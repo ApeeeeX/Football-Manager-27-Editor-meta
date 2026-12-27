@@ -123,7 +123,7 @@ dotnet run --project src/Fm27Editor.App -c Release
 Đóng gói bản macOS NativeAOT `.app` và `.dmg` (`dist/Fm27Editor-mac-arm64.dmg`):
 
 ```bash
-VERSION=1.5.3 scripts/package-mac.sh
+scripts/package-mac.sh
 ```
 
 Chạy `Fm27Editor.Tools` khi game đang mở và đã nạp save (lệnh ghi cần cờ `--write`, không có sẽ chỉ in kế hoạch):
@@ -197,7 +197,11 @@ Dự án không liên kết hay được bảo trợ bởi Sports Interactive ho
 
 Nếu thấy thông tin bị sửa sai, hãy dừng trước khi lưu trong FM và kiểm tra **Lịch sử**. Nếu editor bị văng, mở lại để lấy log phiên trước.
 
-Bấm **Báo lỗi** ở thanh trạng thái, cửa sổ chỉnh sửa hàng loạt hoặc màn hình xem trước. Ghi kết quả mong muốn và thực tế. Bấm **Tạo ZIP** rồi **Mở thư mục**. Kiểm tra file trước khi chia sẻ. ZIP gồm trạng thái game và editor, trình tự thao tác, tên và ID trong game, thay đổi gần đây, lỗi và log của tối đa 10 phiên. Không kèm save và không tự gửi.
+Bấm **Báo lỗi** ở thanh trạng thái, cửa sổ chỉnh sửa hàng loạt hoặc màn hình xem trước. Ghi kết quả mong muốn và thực tế. Bấm **Tạo ZIP** rồi **Mở thư mục**. Kiểm tra file trước khi chia sẻ. ZIP gồm trạng thái game và editor, trình tự thao tác, tên và ID trong game, thay đổi gần đây, lỗi và log của tối đa 10 phiên. Mặc định không kèm save và không tự gửi.
+
+**Gửi riêng kèm save (bản phát triển 1.6.0)** — Khi editor đang kết nối với save, bật **Tìm bản lưu mới**. Sao chép tên gợi ý rồi chọn **Save As → Local** trong FM, lưu vào thư mục games mặc định để giữ nguyên bản gốc. Quay lại cửa sổ báo lỗi trước khi qua ngày. Kiểm tra tên, thời điểm và dung lượng trước khi xác nhận. Save thông thường chỉ được nhận diện nếu FM cũng cập nhật đường dẫn vừa lưu. Nếu không tìm thấy file, bỏ chọn để gửi log. Chưa hỗ trợ Touch và save chỉ có trên đám mây.
+
+ZIP có chữ **PRIVATE** chứa toàn bộ save. Chỉ gửi riêng qua email hoặc liên kết giới hạn quyền truy cập. Không đăng file này lên issue công khai. Editor giữ nguyên bản sao trong FM.
 
 Chọn một trong hai cách gửi báo lỗi và tự đính kèm file ZIP.
 

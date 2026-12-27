@@ -10,6 +10,9 @@ title: ""
 
 **Game platform and editor version / Nền tảng game và phiên bản editor**
 
+Please attach a logs-only ZIP. Never post a PRIVATE ZIP or save here.
+Chỉ đính kèm ZIP báo cáo không có save. Không đăng ZIP PRIVATE hoặc save tại đây.
+
 <!--
 In the editor, click Report a bug → Create ZIP → Open folder. If the app crashed, reopen it first.
 Review the ZIP before attaching it here. It may contain names, IDs, game data and recent edits.

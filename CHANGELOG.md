@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Optional save in bug reports** — Make a fresh local copy in FM and confirm the detected file before creating a private ZIP. The editor checks the standard Windows, OneDrive and Mac desktop locations. Log-only reports remain the default.
+
 ## 1.5.9
 
 - **Staff roles** — Change jobs within a club or during a transfer. Choose the first team, reserves or a youth squad for coaching jobs. Appoint a director of football at club level. Review the incumbent before replacing them.

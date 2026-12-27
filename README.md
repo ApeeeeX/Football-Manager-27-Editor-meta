@@ -123,7 +123,7 @@ dotnet run --project src/Fm27Editor.App -c Release
 To build the self-contained macOS NativeAOT app bundle and disk image (`dist/Fm27Editor-mac-arm64.dmg`):
 
 ```bash
-VERSION=1.5.3 scripts/package-mac.sh
+scripts/package-mac.sh
 ```
 
 Run `Fm27Editor.Tools` while the game is open and a save is loaded (write commands require `--write`; otherwise they print their plan):
@@ -185,7 +185,11 @@ Not affiliated with or endorsed by Sports Interactive or SEGA. Football Manager 
 
 If an edit looks wrong, pause before saving in FM and check **History**. If the editor crashed, reopen it first.
 
-Choose **Report a bug** in the status bar, Mass Edit or Review. Describe what you expected and what you saw. Choose **Create ZIP** and **Open folder**. Check the ZIP before sharing. It contains game and editor state, a timeline, in-game names and IDs, recent edits, errors and logs from up to ten sessions. No save is attached and nothing is sent automatically.
+Choose **Report a bug** in the status bar, Mass Edit or Review. Describe what you expected and what you saw. Choose **Create ZIP** and **Open folder**. Check the ZIP before sharing. It contains game and editor state, a timeline, in-game names and IDs, recent edits, errors and logs from up to ten sessions. Saves are excluded by default. Nothing is sent automatically.
+
+**Optional private save (1.6.0 development builds)** — With your desktop career connected, enable **Find a fresh local save**. Copy the suggested name and use **Save As → Local** in FM’s default games folder. Leave your original intact. Return to the report without advancing the game. Check the detected name, time and size before confirming. A normal local Save is recognized only if FM also refreshes its last-save preference. If detection fails, uncheck the option to send logs alone. Touch and cloud-only saves are excluded.
+
+ZIPs marked **PRIVATE** contain your entire saved career. Send these by private email or restricted link only. Never attach them to a public issue. The editor does not remove your copy from FM.
 
 Choose one way to send the report. Attach the ZIP manually in either case.
 

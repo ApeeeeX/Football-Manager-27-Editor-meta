@@ -5,9 +5,9 @@ Guidance for anyone (human or automated) changing this repository. Code, identif
 ## 1. What this is
 
 A live editor for **Football Manager 27**, for offline single-player saves. It attaches to the running game (`fm.exe` on Windows,
-`Football Manager 27` or `Football Manager Touch` on macOS), reads and writes the memory of `game_plugin`, and never touches game files
-on disk. Supported builds are listed by the JSON profiles in `offsets/`: Windows Steam `27.1.0+2505117` and `27.0.1+2503222`,
-Windows Game Pass `27.1.0+2505117` and `27.0.1+2494687`, macOS Steam and Touch (`*-mac.json`).
+`Football Manager 27` or `Football Manager Touch` on macOS) and edits the memory of `game_plugin`. It never modifies the original
+save on disk. The optional private report can read an approved local copy. Use the profiles in `offsets/` and the README
+for supported builds. Resolve inherited layouts before comparing profile fields.
 
 FM Touch does not have staff allowances, team Tactical Understanding, referees, or the club relationship flags Can Name Stadium After Person and Clubs Don't Transfer Players. These are limits of that game, not missing work: do not try to add them or list them as open work. Club relationship reasons do exist on Touch.
 
@@ -87,6 +87,19 @@ dotnet run --project src/Fm27Editor.Tools -c Release -- players "Kobbie Mainoo"
 1. Read the newest `releases/<version>.md`. It says what is done, where it is, and what is open.
 2. Check `git status` and `git log`. Other agents may be working in the same tree: never overwrite or revert their changes.
 3. Do what was asked and nothing more. Commit and push only when the owner asks.
+
+**Handoff for 1.6.0**
+
+- The published baseline is [v1.5.9](https://github.com/Jackhamerp24/Football-Manager-27-Editor/releases/tag/v1.5.9) at `7101b43`. Read [the current work log](releases/1.6.0.md) and [the Windows checks](releases/1.5.9.md) before extending staff moves. The working game baseline is 27.2.1+2536568. Update this handoff when the baseline changes.
+- The Build workflow runs on both main and version tags. Match the exact tag, SHA and release assets when checking a release. A later main build can fail independently. A version tag publishes automatically after packaging succeeds on both platforms. Do not retag a successful release to retry a main job.
+- First verify persistence across a full restart on a disposable copy. The existing crash gate requires the same PID and an increased load counter. It cannot prove that FM advanced the date or kept a particular edit. Keep restart checks separate and resolve stable IDs again after every load.
+- Record simulation, live reads, applied writes, Continue, restart and UI confirmation separately. Windows test results do not establish Mac behavior. A passing GitHub macOS job builds the package and tests Core without running FM.
+
+**Regression checks for recent failures**
+
+- Check expected ages against independently calculated birth dates and the in-game date. The old age conversion shifted the year in the wrong direction twice. A successful byte round trip missed the error. Exercise both single and bulk edits, shared player-coach records, unselected people, address reuse and Undo.
+- Check the club's own team list before assuming that an empty squad or department is invalid. A youth manager can have distinct assigned and senior teams. Verify the exact squad post, coaching membership, contract and incumbent together. The director post belongs to the club. Revalidate vector headers before Apply and Undo even when the old memory remains readable.
+- Bug reports default to logs. Use `ReportSave` only after opt-in and require confirmation of one fresh file. A stale preference, newest file or matching filename alone cannot establish the active career. Preserve the bounded path lookup, session checks and streaming copy. Keep saves, private archives, personal paths and raw logs out of Git and public issues.
 
 **Finding how the game works**
 
