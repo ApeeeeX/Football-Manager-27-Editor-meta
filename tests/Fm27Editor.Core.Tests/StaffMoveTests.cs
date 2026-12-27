@@ -8,6 +8,33 @@ namespace Fm27Editor.Core.Tests;
 
 public class StaffMoveTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Department_reallocation_invalidates_preview_and_undo_even_if_old_buffer_survives(bool undo)
+    {
+        var service = new StaffMoveService(memory, profile, Module);
+        var plan = service.Plan(member, from, to);
+        if (undo) plan = service.Apply(plan);
+        const ulong replacement = 0x73000000;
+        int length = undo ? 16 : 8;
+        var original = memory.Read(ToCoaching, length);
+        original.CopyTo(memory.Map(replacement, 32), 0);
+        Assert.True(memory.TryWrite(To + 0x78, BitConverter.GetBytes(replacement)));
+        Assert.True(memory.TryWrite(To + 0x80, BitConverter.GetBytes(replacement + (ulong)length)));
+        Assert.True(memory.TryWrite(To + 0x88, BitConverter.GetBytes(replacement + 32)));
+        int before = memory.Writes;
+        Assert.Throws<StaleObjectException>(() =>
+        {
+            if (undo) service.Undo(plan);
+            else service.Apply(plan);
+        });
+        Assert.Equal(before, memory.Writes);
+        Assert.Equal(original, memory.Read(replacement, length));
+        Assert.Equal(original, memory.Read(ToCoaching, length));
+        Assert.Equal(undo ? ToTeam : FromTeam, Q(Contract + 0x10));
+    }
+
     [Fact]
     public void Every_partial_staff_move_failure_restores_all_fields()
     {
