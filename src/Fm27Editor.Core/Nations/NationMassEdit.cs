@@ -2,7 +2,7 @@ using Fm27Editor.Core.Players;
 
 namespace Fm27Editor.Core.Nations;
 
-public sealed record NationMassChange(NationRecord Nation, NationField Field, long Before, long After);
+public sealed record NationMassChange(NationRecord Nation, NationField Field, long Before, long After, ulong Target);
 
 /// <summary>
 /// Bulk edits of one nation field; every write goes through <see cref="NationFieldAccess"/>'s vtable and old-value
@@ -19,16 +19,17 @@ public static class NationMassEdit
         foreach (var nation in nations)
         {
             if (nation.Address == 0 || !seen.Add(nation.Address)) throw new ArgumentException("Nations must be unique and valid");
+            ulong target = access.Target(nation, field);
             long before = access.Read(nation.Address, field) ?? throw new StaleObjectException($"{nation.DisplayName}: {field} is not readable");
             long after = MassEditValue.Resolve(mode, before, value, minimum, maximum);
             if (after < minimum || after > maximum)
                 throw new ArgumentOutOfRangeException(nameof(value), after, $"{field} must be between {minimum} and {maximum}");
-            if (before != after) changes.Add(new(nation, field, before, after));
+            if (before != after) changes.Add(new(nation, field, before, after, target));
         }
         return changes;
     }
 
-    public static void Apply(NationMassChange change, NationFieldAccess access) => access.Set(change.Nation.Address, change.Field, change.Before, change.After);
+    public static void Apply(NationMassChange change, NationFieldAccess access) => access.ApplyPage(change.Nation, [change]);
 
-    public static void Undo(NationMassChange change, NationFieldAccess access) => access.Set(change.Nation.Address, change.Field, change.After, change.Before);
+    public static void Undo(NationMassChange change, NationFieldAccess access) => access.ApplyPage(change.Nation, [change with { Before = change.After, After = change.Before }]);
 }

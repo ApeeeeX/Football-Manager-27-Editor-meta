@@ -155,10 +155,15 @@ public sealed class CompetitionWriter(IProcessMemory memory, OffsetProfile profi
 
     public void SetReputation(CompetitionRecord competition, short value)
     {
+        if (memory is not MemoryWriteBatch)
+        {
+            ApplyPage(competition, staged => staged.SetReputation(competition, value));
+            return;
+        }
         var c = profile.Competition ?? throw new InvalidOperationException("Profile has no competition offsets");
         if (c.Reputation is not { } rep || c.ReputationMirror is not { } mirror) throw new InvalidOperationException("Profile has no reputation offsets");
         if (value is < 0 or > MaxReputation) throw new ArgumentOutOfRangeException(nameof(value), $"Reputation is 0–{MaxReputation}");
-        if (memory.ReadUInt64(competition.Address) != moduleBase + c.VtableRva) throw new StaleObjectException("The competition object changed since it was read");
+        RequireSameObject(competition, c);
         ulong at = competition.Address + (ulong)rep, atMirror = competition.Address + (ulong)mirror;
         var before = BitConverter.GetBytes(competition.Reputation);
         if (!memory.Read(at, 2).AsSpan().SequenceEqual(before) || !memory.Read(atMirror, 2).AsSpan().SequenceEqual(before))
@@ -268,9 +273,18 @@ public sealed class CompetitionWriter(IProcessMemory memory, OffsetProfile profi
         return [.. BitConverter.GetBytes(day), .. BitConverter.GetBytes((short)d.Year)];
     }
 
+    public void ApplyPage(CompetitionRecord competition, Action<CompetitionWriter> prepare)
+    {
+        var c = profile.Competition ?? throw new InvalidOperationException("Profile has no competition offsets");
+        MemoryWriteBatch.RunGuarded(memory,
+            source => new CompetitionWriter(source, profile, moduleBase).RequireSameObject(competition, c),
+            staged => prepare(new CompetitionWriter(staged, profile, moduleBase)));
+    }
+
     void RequireSameObject(CompetitionRecord competition, CompetitionOffsets c)
     {
-        if (memory.ReadUInt64(competition.Address) != moduleBase + c.VtableRva)
+        if (memory.ReadUInt64(competition.Address) != moduleBase + c.VtableRva || c.Id is not { } id ||
+            BitConverter.ToInt32(memory.Read(competition.Address + (ulong)id, 4)) != competition.Id)
             throw new StaleObjectException("The competition object changed since it was read");
     }
 }

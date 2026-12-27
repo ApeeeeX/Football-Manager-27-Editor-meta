@@ -35,6 +35,9 @@ public sealed record StadiumRecord(ulong Address, int Id, string? Name, ClubInfo
     short? IntLength = null, short? IntWidth = null, uint SeatColour = 0, int? Capacity = null)
 {
     public string DisplayName => Name ?? "";
+    public ulong StandsAddress { get; init; }
+    public ulong LocationAddress { get; init; }
+    public ulong NearbyAddress { get; init; }
     public int StandsTotal => Stands.Sum(s => s.Capacity);
 }
 
@@ -271,7 +274,8 @@ public sealed class StadiumRepository(IProcessMemory memory, OffsetProfile profi
             BitConverter.ToSingle(b, s.Latitude), BitConverter.ToSingle(b, s.Longitude), stands, b[s.Flags], s.AltFlags >= 0 ? b[s.AltFlags] : (byte)0,
             s.IntLength >= 0 && BitConverter.ToInt16(b, s.IntLength) is var il and > 0 ? il : null,
             s.IntWidth >= 0 && BitConverter.ToInt16(b, s.IntWidth) is var iw and > 0 ? iw : null,
-            s.SeatColour >= 0 ? BitConverter.ToUInt32(b, s.SeatColour) : 0, capacity);
+            s.SeatColour >= 0 ? BitConverter.ToUInt32(b, s.SeatColour) : 0, capacity)
+        { StandsAddress = sp, LocationAddress = BitConverter.ToUInt64(b, LocationOffset), NearbyAddress = np };
     }
 }
 
@@ -296,6 +300,26 @@ public sealed class StadiumWriter(IProcessMemory memory, OffsetProfile profile, 
             values[f] = ClubFieldAccess.Decode(b, o);
         }
         return values;
+    }
+
+    internal void CheckIdentity(ulong address, int id)
+    {
+        Require(address);
+        if (BitConverter.ToInt32(memory.Read(address + (ulong)S.Id, 4)) != id)
+            throw new StaleObjectException("Stadium identity changed since it was read");
+    }
+
+    public void ApplyPage(StadiumRecord stadium, bool editsStands, Action<StadiumWriter> prepare)
+    {
+        ulong address = stadium.Address, stands = stadium.StandsAddress;
+        int id = stadium.Id;
+        void Validate(IProcessMemory source)
+        {
+            new StadiumWriter(source, profile, moduleBase).CheckIdentity(address, id);
+            if (editsStands && (stands == 0 || source.ReadUInt64(address + (ulong)S.Stands) != stands))
+                throw new StaleObjectException("The stadium stands changed since they were read");
+        }
+        MemoryWriteBatch.RunGuarded(memory, Validate, staged => prepare(new StadiumWriter(staged, profile, moduleBase)));
     }
 
     public void SetField(ulong stadium, StadiumField field, long expected, long value)
@@ -375,7 +399,8 @@ public sealed class StadiumWriter(IProcessMemory memory, OffsetProfile profile, 
         Write(at, BitConverter.GetBytes(argb));
     }
 
-    public void SetFlag(StadiumRecord stadium, StadiumFlag flag, bool on)    {
+    public StadiumRecord SetFlag(StadiumRecord stadium, StadiumFlag flag, bool on)
+    {
         var s = S;
         Require(stadium.Address);
         bool alt = s.AltFlagBits.TryGetValue(flag, out byte altBit);
@@ -384,7 +409,9 @@ public sealed class StadiumWriter(IProcessMemory memory, OffsetProfile profile, 
         byte now = memory.Read(at, 1)[0];
         if (now != (alt ? stadium.AltFlags : stadium.Flags)) throw new StaleObjectException("Stadium flags changed since they were read");
         byte bit = alt ? altBit : s.FlagBits[flag];
-        Write(at, [(byte)(on ? now | bit : now & ~bit)]);
+        byte next = (byte)(on ? now | bit : now & ~bit);
+        Write(at, [next]);
+        return alt ? stadium with { AltFlags = next } : stadium with { Flags = next };
     }
 
     /// <summary>

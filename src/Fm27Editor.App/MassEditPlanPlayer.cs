@@ -12,13 +12,19 @@ internal sealed partial class MassEditWindow
             long after = Target(row, mode, before);
             return after == before ? null : MassRow.Change(name, row.Label, before, after, () => { write(after); return 1; });
         }
-        catch (ArgumentOutOfRangeException ex) { return MassRow.Refused(name, row.Label, ex.Message); }
+        catch (ArgumentOutOfRangeException ex) { return MassRow.Refused(name, row.Label, UserMessage.Text(ex)); }
     }
 
     MassPlan PlayerPlan()
     {
         var session = backend.Session;
-        var players = PlayerTargets();
+        if (!planPlayerMatch && !planPresetAll && !planPresetTu && !planInjuryClear && planInjuryType is null &&
+            !planMoveStates.Any(s => s != 0) && planContractStatus <= 0 && planContractType <= 0 && planClauseType <= 0 &&
+            !planFields.Any(f => f.ModeIndex != ModeNone && f.Kind is Kind.PlayerAttribute or Kind.PlayerQuality or Kind.PlayerPersonality
+                or Kind.PlayerPosition or Kind.PlayerWage or Kind.PlayerField or Kind.PlayerScalar or Kind.PlayerDetail))
+            return new MassPlan("Player", 0, []);
+        var players = RefreshTargets(PlayerTargets(), p => p.Address, p => p.Id,
+            session.Players.Reload, () => session.Players.LoadAll());
         var rows = new List<MassRow>();
         foreach (var row in planFields.Where(f => f.ModeIndex != ModeNone))
         {
@@ -27,7 +33,13 @@ internal sealed partial class MassEditWindow
             {
                 case Kind.PlayerAttribute:
                     rows.AddRange(Guarded(row.Label, () => PlayerMassEdit.Plan(players, (PlayerAttribute)row.Index, mode, (int)row.Number)
-                        .Select(c => MassRow.Change(c.Player.DisplayName, row.Label, c.Before, c.After, () => { PlayerMassEdit.Apply(c, session.Players, session.Writer); return 1; }))));
+                        .Select(c => MassRow.Change(c.Player.DisplayName, row.Label, c.Before, c.After, () =>
+                        {
+                            var fresh = PlayerMassEdit.Apply(c, session.Players, session.Writer);
+                            if (backend.Freezer?.Players.Any(f => f.Id == fresh.Id) == true)
+                                backend.AcceptFrozenEdit(fresh, c.Attribute.ToString());
+                            return 1;
+                        }, ratingScale: c.Player.AttributeScale))));
                     break;
                 case Kind.PlayerQuality:
                     rows.AddRange(Guarded(row.Label, () => PlayerQualityMassEdit.Plan(players, (PlayerQuality)row.Index, mode, (int)row.Number)
@@ -35,11 +47,13 @@ internal sealed partial class MassEditWindow
                     break;
                 case Kind.PlayerPersonality:
                     rows.AddRange(players.Select(p => PerPerson(p.DisplayName, row, mode, p.PersonalityValue((PersonalityAttribute)row.Index),
-                        after => session.Writer.SetPersonality(p, (PersonalityAttribute)row.Index, (int)after))).OfType<MassRow>());
+                        after => session.Writer.ApplyVerified(p, session.Players, w => w.SetPersonality(p, (PersonalityAttribute)row.Index, (int)after),
+                            fresh => fresh.PersonalityValue((PersonalityAttribute)row.Index) == after, row.Label))).OfType<MassRow>());
                     break;
                 case Kind.PlayerPosition:
                     rows.AddRange(players.Select(p => PerPerson(p.DisplayName, row, mode, p.Position((PlayerPosition)row.Index),
-                        after => session.Writer.SetPosition(p, (PlayerPosition)row.Index, (int)after))).OfType<MassRow>());
+                        after => session.Writer.ApplyVerified(p, session.Players, w => w.SetPosition(p, (PlayerPosition)row.Index, (int)after),
+                            fresh => fresh.Position((PlayerPosition)row.Index) == after, row.Label))).OfType<MassRow>());
                     break;
                 case Kind.PlayerWage:
                     rows.AddRange(Guarded(row.Label, () => PlayerWageMassEdit.Plan(players, mode, (int)row.Number)
@@ -52,8 +66,8 @@ internal sealed partial class MassEditWindow
                     foreach (var p in players)
                     {
                         if (access.Read(p, field) is not { } before) continue;
-                        var line = PerPerson(p.DisplayName, row, mode, before, after => access.Set(p, field, before, after));
-                        if (line is { Problem: null }) { try { access.ValidateValue(field, long.Parse(line.After)); } catch (Exception ex) when (ex is ArgumentException or InvalidOperationException) { line = MassRow.Refused(p.DisplayName, row.Label, ex.Message); } }
+                        var line = PerPerson(p.DisplayName, row, mode, before, after => session.Writer.ApplyPage(p, page => page.Set(field, before, after), () => { }));
+                        if (line is { Problem: null }) { try { access.ValidateValue(field, long.Parse(line.After)); } catch (Exception ex) when (ex is ArgumentException or InvalidOperationException) { line = MassRow.Refused(p.DisplayName, row.Label, UserMessage.Text(ex)); } }
                         if (line is not null) rows.Add(line);
                     }
                     break;
@@ -63,10 +77,17 @@ internal sealed partial class MassEditWindow
                     var today = session.ReadGameDate() ?? throw new InvalidOperationException(Loc.S("The in-game date could not be read"));
                     foreach (var p in players)
                     {
-                        if (p.DateOfBirth is not { } born) continue;
-                        var line = PerPerson(p.DisplayName, row, mode, Fm27Editor.Core.Staff.StaffDetailsMassEdit.AgeOn(born, today),
-                            after => session.Writer.SetDateOfBirth(p, Fm27Editor.Core.Staff.StaffDetailsMassEdit.BornForAge(born, (int)after, today)));
-                        if (line is not null) rows.Add(line);
+                        try
+                        {
+                            if (PlayerAgeMassEdit.Plan(p, today, mode, row.Number) is not { } change) continue;
+                            rows.Add(MassRow.Change($"{p.DisplayName} (#{p.Id})", row.Label,
+                                $"{p.AgeOn(today)} · {Fm27Editor.Core.Settings.DateSetting.Format(p.DateOfBirth)}", $"{change.Age} · {Fm27Editor.Core.Settings.DateSetting.Format(change.BirthDate)}",
+                                () => { change.Apply(session.Players, session.Writer, session.ReadGameDate()); return 1; }, (p.Id!.Value, change.BirthDate)));
+                        }
+                        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+                        {
+                            rows.Add(MassRow.Refused(p.DisplayName, row.Label, UserMessage.Text(ex)));
+                        }
                     }
                     break;
                 }

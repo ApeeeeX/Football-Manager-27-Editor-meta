@@ -30,11 +30,18 @@ public static class StaffPersonalityMassEdit
 
     static void Write(StaffPersonalityMassChange change, StaffRepository repository, StaffWriter writer, int expected, int value, Action? onWritten)
     {
-        var current = repository.Reload(change.Staff.Address);
+        var current = repository.ReloadSame(change.Staff);
         if (current is null || current.Id != change.Staff.Id || current.StaffAddress != change.Staff.StaffAddress ||
             current.Personality[(int)change.Field] != expected)
             throw new StaleObjectException("Staff member or personality changed since the batch was prepared");
-        writer.SetPersonality(current, change.Field, value);
+        writer.ApplyPage(current, (staged, _) =>
+        {
+            staged.SetPersonality(current, change.Field, value);
+        }, fresh =>
+        {
+            if (fresh.Personality[(int)change.Field] != value)
+                throw new StaleObjectException($"Staff field verification failed: {change.Field}");
+        });
         onWritten?.Invoke();
     }
 }

@@ -305,7 +305,7 @@ public sealed partial class MainWindow : IClubPanels
         {
             clubSaveInScalar = true;
             clubSaveTotal = draft.Count;
-            count += draft.Save(backend.Edits, backend.Session.ClubFields, target => backend.AcceptFrozenClubEdit(club, target.Field));
+            count += draft.Save(backend.Edits, backend.Session.ClubFields, target => backend.AcceptFrozenClubEdit(club, target.Field), club.Id);
         }
         return count;
     }
@@ -559,7 +559,7 @@ public sealed partial class MainWindow : IClubPanels
         if (orderedTeams.Count > 0)
         {
             if (badges.Children.Count > 0) badges.Children.Add(UiKit.MetaDot());
-            badges.Children.Add(UiKit.MetaText(Loc.F("{0} players", orderedTeams[0].SquadCount)));
+            badges.Children.Add(UiKit.MetaText(Loc.T($"Squad slots: {orderedTeams[0].SquadCount}", $"Vị trí trong đội: {orderedTeams[0].SquadCount}")));
         }
 
         if (club.Gender == Fm27Editor.Core.Offsets.Gender.Women)

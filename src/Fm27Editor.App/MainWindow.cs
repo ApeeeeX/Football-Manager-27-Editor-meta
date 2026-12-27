@@ -170,7 +170,7 @@ public sealed partial class MainWindow : Window
     readonly Dictionary<ulong, HashSet<string>> playerDirtySections = [];
     Button? saveButton;
     Func<bool>? informationDirty;
-    Func<bool>? saveInformation;
+    Action<PlayerPage>? saveInformation;
 
     public MainWindow()
     {
@@ -235,6 +235,11 @@ public sealed partial class MainWindow : Window
             Child = statusDock
         };
         DockPanel.SetDock(statusBar, Dock.Bottom); root.Children.Add(statusBar);
+        if (PreviousRunNotice() is { } notice)
+        {
+            DockPanel.SetDock(notice, Dock.Bottom);
+            root.Children.Add(notice);
+        }
 
         metaToggle.Checked += (_, _) => RefreshMetaPresentation();
         metaToggle.Unchecked += (_, _) => RefreshMetaPresentation();
@@ -1648,7 +1653,7 @@ public sealed partial class MainWindow : Window
             rowsPanel.Children.Add(new Border
             {
                 Background = rowIndex++ % 2 == 1 ? UiKit.SurfaceZebra : Brushes.Transparent,
-                Padding = new Thickness(6, 2, 5, 2),
+                Padding = new Thickness(3, 2, 3, 2),
                 Child = row
             });
         return UiKit.Card(title, rowsPanel, customTitle: customHeader, rightHeader: rightHeader);
@@ -1664,7 +1669,7 @@ public sealed partial class MainWindow : Window
             VerticalAlignment = VerticalAlignment.Center,
             TextWrapping = TextWrapping.NoWrap,
             TextTrimming = TextTrimming.CharacterEllipsis,
-            Margin = new Thickness(0, 0, 5, 0),
+            Margin = new Thickness(0, 0, 4, 0),
         };
         if (!string.IsNullOrEmpty(label)) ToolTip.SetTip(text, label);
         DockPanel.SetDock(value, Dock.Right);
@@ -2023,15 +2028,31 @@ public sealed partial class MainWindow : Window
             };
             dateBox.Committed += picked =>
             {
-                if (updating || picked.Year is < 1900 or > 2100) return;
+                if (updating) return;
+                if (picked.Year is < 1900 or > 2100 || backend.GameDate is { } today && picked > today)
+                {
+                    dateBox.Text = FormatBorn(stagedDateVal);
+                    status.Text = Loc.S("Choose a birth date from 1900 through the current game date.");
+                    return;
+                }
                 int next = DateField.ToInt(picked);
                 stagedDateVal = next;
-                if (next != draft.Value(field)) Staged(next);
+                if (next != draft.Value(field))
+                {
+                    Staged(next);
+                    if (backend.GameDate is { } date)
+                        status.Text = Loc.F("Birth date {0} · Age {1} on {2} · Not saved", DateSetting.Format(picked),
+                            Fm27Editor.Core.Staff.StaffDetailsMassEdit.AgeOn(picked, date), DateSetting.Format(date));
+                }
             };
             dateBox.LostFocus += (_, _) =>
             {
                 // Text that is not a date goes back to the last good value.
-                if (!DateBox.TryParse(dateBox.Text, out var day) || day.Year is < 1900 or > 2100) dateBox.Text = FormatBorn(stagedDateVal);
+                if (!DateBox.TryParse(dateBox.Text, out var day) || day.Year is < 1900 or > 2100)
+                {
+                    dateBox.Text = FormatBorn(stagedDateVal);
+                    status.Text = Loc.F("Invalid birth date. Use {0}. The previous date was kept.", DateSetting.Hint);
+                }
             };
             Control dateHost = dateBox;
             if (resolvedLabel.Length == 0) return dateHost;
@@ -2086,84 +2107,35 @@ public sealed partial class MainWindow : Window
 
     void SavePlayerChanges(PlayerRecord player)
     {
-        bool hadInformationChanges = informationDirty?.Invoke() == true;
-        if (hadInformationChanges && saveInformation?.Invoke() != true) return;
-        if (playerScalarDrafts.TryGetValue(player.Address, out var scalars) && scalars.Count > 0)
-        {
-            foreach (var (field, (expected, value)) in scalars.ToArray())
-            {
-                try
-                {
-                    backend.Edits.Execute("Player", player.DisplayName, "Page save", () => backend.Session.PlayerFields.Set(player, field, expected, value));
-                    scalars.Remove(field);
-                }
-                catch (Exception ex)
-                {
-                    if (hadInformationChanges && backend.Players.Reload(player.Address) is { } updated)
-                    {
-                        updated.GameDate = backend.GameDate;
-                        selected = updated;
-                        ReplaceRow(updated);
-                        RenderEditor();
-                    }
-                    else UpdateScalarDraftState(player);
-                    status.Text = Loc.F("Some changes may have been saved. Failed to save {0}: {1}", Loc.S(field.ToString()), ex.Message);
-                    return;
-                }
-            }
-            playerScalarDrafts.Remove(player.Address);
-        }
-        string? legendName = drafts.GetValueOrDefault(player.Address)?.Legend?.Name;
-        if (!SaveDraft()) return;
-        if (legendName is null && backend.Players.Reload(player.Address) is { } fresh)
-        {
-            fresh.GameDate = backend.GameDate;
-            selected = fresh;
-            ReplaceRow(fresh);
-        }
-        RenderEditor();
-        status.Text = legendName is null ? Loc.S("Changes saved. Continue in FM to see updates.")
-            : Loc.F("Applied {0}. Continue in FM to see updates.", legendName);
-    }
-
-    bool SaveDraft()
-    {
-        if (selected is null || !drafts.TryGetValue(selected.Address, out var draft) || draft.Count == 0) return true;
-        var address = selected.Address;
-        var count = draft.Count;
+        var draft = drafts.GetValueOrDefault(player.Address) ?? new PlayerDraft(player);
+        var scalars = playerScalarDrafts.GetValueOrDefault(player.Address);
+        var info = informationDirty?.Invoke() == true ? saveInformation : null;
+        var legendName = draft.Legend?.Name;
         try
         {
-            if (draft.Legend is not null)
+            if (selected is null || selected.Address != player.Address || selected.Id != player.Id ||
+                player.Id != draft.Original.Id || player.VtableRva != draft.Original.VtableRva)
+                throw new StaleObjectException("Player tab changed");
+            selected = draft.Save(backend.Edits, page =>
             {
-                var session = backend.Session;
-                backend.Edits.Execute("Player", selected.DisplayName, "Legend Players",
-                    () => draft.SaveLegend(session.Writer), PlayerChangeLabels.For(session.Profile, address, draft.Original.VtableRva));
-                var fresh = backend.Players.Reload(address) ?? throw new StaleObjectException("Player no longer exists");
-                foreach (var attribute in Enum.GetValues<PlayerAttribute>())
-                    if (fresh.Raw(attribute) != draft.Original.Raw(attribute)) backend.AcceptFrozenEdit(fresh, attribute.ToString());
-                selected = fresh;
-            }
-            else selected = draft.Save(backend.Edits);
-            selected.GameDate = backend.GameDate;
-            drafts.Remove(address);
-            ReplaceRow(selected);
-            status.Text = Loc.F("Saved {0} change(s). Continue in FM to see updates.", count);
-            return true;
+                if (scalars is not null)
+                    foreach (var (field, (expected, value)) in scalars) page.Set(field, expected, value);
+                info?.Invoke(page);
+            });
         }
         catch (Exception ex)
         {
-            // Some earlier fields may already have succeeded; never present a partial save as atomic.
-            int saved = count - draft.Count;
-            try
-            {
-                var fresh = backend.Players.Reload(address);
-                if (fresh is null) { drafts.Remove(address); _ = LoadAsync(); }
-                else { fresh.GameDate = backend.GameDate; selected = fresh; drafts[address] = draft.Rebase(fresh); ReplaceRow(fresh); RenderEditor(); }
-                status.Text = Loc.F("{0} saved. {1} Review remaining changes.", saved, UserMessage.For(ex));
-            }
-            catch (Exception reloadError) { status.Text = Loc.F("{0} saved. {1}", saved, UserMessage.For(reloadError)); }
-            return false;
+            // Retain the original snapshot. A second click must not silently accept a game-side edit.
+            status.Text = UserMessage.For(ex);
+            return;
         }
+        selected.GameDate = backend.GameDate;
+        drafts.Remove(player.Address);
+        playerScalarDrafts.Remove(player.Address);
+        ReplaceRow(selected);
+        RenderEditor();
+        status.Text = legendName is null ? Loc.S("Changes saved. Continue in FM to see updates.")
+            : Loc.F("Applied {0}. Continue in FM to see updates.", legendName);
     }
 
     void OnLanguageChanged() => Dispatcher.UIThread.Post(RefreshLocalization);

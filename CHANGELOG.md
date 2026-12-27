@@ -1,5 +1,33 @@
 # Changelog
 
+## Unreleased
+
+- **Optional save in bug reports** — Make a fresh local copy in FM and confirm the detected file before creating a private ZIP. The editor checks the standard Windows, OneDrive and Mac desktop locations. Log-only reports remain the default.
+
+## 1.5.9
+
+- **Staff roles** — Change jobs within a club or during a transfer. Choose the first team, reserves or a youth squad for coaching jobs. Appoint a director of football at club level. Review the incumbent before replacing them.
+- **Manager moves** — First-team managers can take a vacant post, replace the incumbent or swap jobs. A new contract is optional for eligible appointments. The editor does not generate news or rewrite career history.
+- **Reserve transfers** — Move eligible players whose contract names different teams at the same club. English and Vietnamese messages explain how to resolve conflicting jobs, squads and loan terms.
+
+- **Undo** — Undo All uses the history you confirmed. Stop after a complete group and see how many changes were restored, failed or remain unprocessed. Filtered views warn when Undo includes hidden rows.
+- **Freezer and squad presets** — Freezer adopts restored player attributes, staff attributes, staff ability and club balances. Fitness, morale and attribute presets use the same Undo group as Edit History.
+- **Contracts and transfers** — Check the same player and contract before a transfer. Protect player and staff wages against partial writes. Save future playing time and its year together.
+- **Stadiums, nations and competitions** — Check the original owner and destination of reviewed fields. Stage stadium edits and related nation and competition fields before committing. Review flags clubs with no linked stadium or several possible stadiums.
+
+- **History and performance** — Browse or search changes 60 at a time. Undo a whole group in the background. Large edits retain less temporary data, and the review count updates when you tick a row without rescanning the entire table.
+- **Club pages** — Stage related club and team fields together. Verify ownership, field locations and saved values before clearing the draft. Undo rechecks the club ID and field locations, including the finance record.
+- **Squads** — See when FM lists more squad slots than the number of players the editor can display. Actions wait until the current squad finishes loading.
+- **Freezer** — Skip a timer tick when an edit is still running. Recognize deliberate Mass Edit changes to frozen attributes and balances.
+- **Player and staff pages** — Related edits are staged together and verified before success is reported. If a field changes in FM during the edit, reload the record and review the pending values. The editor attempts to restore failed writes only while the original person and bytes can still be identified.
+- **Shared birthdays** — Mass Edit identifies player-coaches with one birth date, shows both roles, applies matching requests once and flags conflicting ages for review.
+- **History** — Preserve the exact stored rating on Undo. Keep separate mass reviews and same-name player pages apart. Prevent Undo from another session.
+- **English and Vietnamese** — See the age at the in-game date before saving a birth date, localized review warnings and clearer spacing for long attribute names and dates.
+- **Mass Edit age correction** — Earlier versions could write the wrong birth year for players and staff. Review now shows age and birth date. The editor verifies both after writing. To recover from an earlier incorrect edit, undo it in History while available or restore a save from before the edit. Updating alone cannot recover original dates.
+- **Mass Edit selection** — Empty filters stay empty. Player and coach ability controls work independently. Review individual targets for presets, injuries and contracts, see limits and check partial progress after a stopped edit.
+- **Free staff** — A full offer list can grow without replacing existing offers.
+- **Report a bug** — Create a local ZIP from the status bar, Mass Edit, Review or a transfer warning. Reports include a timeline, recent edits and errors. The editor offers to report an unexpected exit when reopened. Attach the ZIP to a public GitHub issue or email it privately to the developer. Nothing is sent automatically.
+
 ## 1.5.8
 
 - **Club squads** — Opening a club selects its first team even when the first player is on loan. A missing player detail no longer hides the rest of the squad. If the squad list is empty, the editor checks live playing-team links.

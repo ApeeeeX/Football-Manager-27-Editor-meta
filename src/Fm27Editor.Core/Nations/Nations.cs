@@ -229,6 +229,36 @@ public sealed class NationFieldAccess(IProcessMemory memory, OffsetProfile profi
         return field == NationField.DoesNotAllowDualNationality ? (b[0] & 0x02) != 0 ? 1 : 0 : ClubFieldAccess.Decode(b, o);
     }
 
+    internal ulong Target(NationRecord nation, NationField field)
+    {
+        if (profile.Nation?.Id is not { } offset || nation.Id is null || !IsNation(nation.Address) ||
+            BitConverter.ToInt32(memory.Read(nation.Address + (ulong)offset, 4)) != nation.Id)
+            throw new StaleObjectException("Nation identity changed since it was read");
+        return AddressOf(nation.Address, field) ?? throw new StaleObjectException($"{field} is not readable");
+    }
+
+    public void ApplyPage(NationRecord nation, IReadOnlyList<NationMassChange> changes)
+    {
+        if (changes.Count == 0) return;
+        var targets = changes.Select(c => (c.Field, c.Target)).ToArray();
+        void Validate(IProcessMemory source)
+        {
+            var access = new NationFieldAccess(source, profile, moduleBase);
+            foreach (var (field, target) in targets)
+                if (access.Target(nation, field) != target)
+                    throw new StaleObjectException($"{field}: nation field moved since review");
+        }
+        MemoryWriteBatch.RunGuarded(memory, Validate, staged =>
+        {
+            var access = new NationFieldAccess(staged, profile, moduleBase);
+            foreach (var change in changes)
+            {
+                if (change.Nation != nation) throw new ArgumentException("Mismatched nation");
+                access.Set(nation.Address, change.Field, change.Before, change.After);
+            }
+        });
+    }
+
     public void Set(ulong nation, NationField field, long expected, long value)
     {
         var o = Map.TryGetValue(field, out var x) ? x : throw new InvalidOperationException($"{field} is not mapped in this profile");
@@ -257,8 +287,11 @@ public sealed class NationFieldAccess(IProcessMemory memory, OffsetProfile profi
 
     internal IReadOnlyDictionary<NationField, ClubFieldOffset> Fields => Map;
 
-    bool IsNation(ulong address) =>
-        address != 0 && profile.Nation is { } n && memory.TryRead(address, new byte[8]) && memory.ReadUInt64(address) == moduleBase + n.VtableRva;
+    bool IsNation(ulong address)
+    {
+        Span<byte> bytes = stackalloc byte[8];
+        return address != 0 && profile.Nation is { } n && memory.TryRead(address, bytes) && BitConverter.ToUInt64(bytes) == moduleBase + n.VtableRva;
+    }
 
     ulong? Resolve(ulong root, ClubFieldOffset o)
     {

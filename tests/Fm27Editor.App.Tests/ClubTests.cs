@@ -334,7 +334,7 @@ public sealed class ClubTests
 
         Assert.Equal(4, saved);
         Assert.Equal(0, draft.Count);
-        Assert.Equal(4, edits.ExecuteCalls);
+        Assert.Equal(1, edits.ExecuteCalls); // one guarded page, four independent fields
         Assert.Equal(4, m.Writes);
 
         // 2026-08-01 = day 213 (0x00D5), year 2026 (0x07EA); 0xFFFFFFFF = FF FF FF FF.
@@ -345,7 +345,7 @@ public sealed class ClubTests
     }
 
     [Fact]
-    public void Stale_game_change_stops_partial_save_and_rebase_preserves_remaining_edit()
+    public void Stale_club_field_prevents_the_entire_page_and_explicit_rebase_keeps_both_edits()
     {
         var (m, edits) = CreateSheffieldMemory();
         var profile = ProfileWithFields("""
@@ -368,16 +368,17 @@ public sealed class ClubTests
 
         Assert.Throws<StaleObjectException>(() => draft.Save(edits, access));
 
-        // YearFounded (1900) wrote; ChairmanStatus in RAM kept the game's 7000; 1 pending change remains.
-        Assert.Equal(1900, BitConverter.ToInt32(m.Read(DetailAddr + 0xD8, 4)));
+        Assert.Equal(1, m.Writes); // only the game's change
+        Assert.Equal(1889, BitConverter.ToInt32(m.Read(DetailAddr + 0xD8, 4)));
         Assert.Equal(7000, BitConverter.ToInt16(m.Read(DetailAddr + 0xDE, 2)));
-        Assert.Equal(1, draft.Count);
+        Assert.Equal(2, draft.Count);
 
         draft.Rebase(ClubAddr, FirstTeamAddr, profile, access.ReadAll(ClubAddr, FirstTeamAddr));
-        Assert.Equal(1, draft.Count);
+        Assert.Equal(2, draft.Count);
         Assert.Equal(7500, draft.Value(fields[ClubField.ChairmanStatus].Target));
 
-        Assert.Equal(1, draft.Save(edits, access));
+        Assert.Equal(2, draft.Save(edits, access));
+        Assert.Equal(1900, BitConverter.ToInt32(m.Read(DetailAddr + 0xD8, 4)));
         Assert.Equal(7500, BitConverter.ToInt16(m.Read(DetailAddr + 0xDE, 2)));
         Assert.Equal(0, draft.Count);
     }
@@ -571,7 +572,7 @@ public sealed class ClubTests
         draft.Stage(embargoAppeal, clearedDate);
 
         Assert.Equal(3, draft.Save(edits, access));
-        Assert.Equal(3, edits.ExecuteCalls);
+        Assert.Equal(1, edits.ExecuteCalls);
         // 57.0f IEEE-754 little-endian = 0x42640000 -> 00 00 64 42.
         Assert.Equal(new byte[] { 0x00, 0x00, 0x64, 0x42 }, m.Read(FinanceAddr + 0x10, 4));
         Assert.Equal(16, m.Read(FinanceAddr + 0x33, 1)[0]);

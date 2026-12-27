@@ -46,7 +46,7 @@ internal sealed partial class MassEditWindow
             var ability = Panel();
             Add(ability, Kind.StaffField, (int)StaffMassField.CurrentAbility, "Ability", "CA", 1, 200);
             Add(ability, Kind.StaffField, (int)StaffMassField.PotentialAbility, "Ability", "PA", 1, 200);
-            AddCheck(ability, "Match CA to PA", out _);
+            AddCheck(ability, "Match CA to PA", out coachMatch);
 
             var contract = Panel();
             Add(contract, Kind.StaffWage, 0, "Contract", "Wages", 0, 10_000_000);

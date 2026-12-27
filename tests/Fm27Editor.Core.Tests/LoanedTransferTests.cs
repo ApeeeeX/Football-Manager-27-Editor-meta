@@ -34,6 +34,7 @@ public sealed class LoanedTransferTests
             Profile = OffsetProfile.LoadFile(Path.Combine(AppContext.BaseDirectory, "offsets", profileFile));
             var player = Memory.Map(Player, 0x700);
             Put(player, 0, Module + Profile.PlayerVtableRvas[0]);
+            BitConverter.GetBytes(215501).CopyTo(player, Profile.Fields.Id!.Value);
             Put(player, Profile.Team!.PlayerTeam, BorrowTeam); Put(player, Profile.Team.PlayerTeam + 8, BorrowTeam);
             Put(player, Profile.Contract!.PlayerContract, Contract); Put(player, Profile.FutureTransfers!.CurrentLoanHolder!.Value, Holder);
             var contract = Memory.Map(Contract, 0x100);
@@ -151,6 +152,31 @@ public sealed class LoanedTransferTests
     }
 
     const ulong ReserveTeam = 0x43000000, ReserveSquad = 0x53000000;
+
+    [Theory]
+    [InlineData("27.2.1+2536568-steam.json")]
+    [InlineData("27.2.1+2536568-gamepass.json")]
+    public void Reserve_player_with_parent_contract_moves_only_while_both_teams_belong_to_seller(string file)
+    {
+        var w = new World(file);
+        w.MoveParentEntryToReserves();
+        void Put(ulong at, ulong value) => Assert.True(w.Memory.TryWrite(at, BitConverter.GetBytes(value)));
+        Put(BorrowSquad + 8, Other + 32);
+        Put(Player + (ulong)w.Profile.FutureTransfers!.CurrentLoanHolder!.Value, 0);
+        Put(Player + (ulong)w.Profile.Team!.PlayerTeam, ReserveTeam);
+        Put(Contract + 0x18, ReserveTeam);
+        var plan = w.Plan();
+        Put(ReserveTeam + 0x30, BorrowClub);
+        int before = w.Memory.Writes;
+        Assert.Throws<StaleObjectException>(() => w.Service.Apply(plan));
+        Assert.Equal(before, w.Memory.Writes);
+        Put(ReserveTeam + 0x30, ParentClub);
+        w.Service.Apply(plan);
+        Assert.Equal(Other, w.Q(ReserveSquad));
+        Assert.Equal(Player, w.Q(BuyerSquad + 8));
+        Assert.Equal(BuyerTeam, w.Q(Contract + 0x10));
+        Assert.Equal(BuyerTeam, w.Q(Contract + 0x18));
+    }
 
     [Theory]
     [InlineData("27.2.1+2536568-gamepass.json")]

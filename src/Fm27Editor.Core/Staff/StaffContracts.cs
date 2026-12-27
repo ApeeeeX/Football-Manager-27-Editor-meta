@@ -39,25 +39,39 @@ public sealed class StaffContractAccess(IProcessMemory memory, OffsetProfile pro
         new FutureTransferWriter(memory, profile, moduleBase).SetContract(contract, fields);
     }
 
+    Action<IProcessMemory> CurrentGuard(StaffRecord staff, ulong contract)
+    {
+        var identity = new StaffWriter(memory, profile, moduleBase).UndoGuard(staff);
+        ulong address = staff.Address;
+        var c = profile.Contract ?? throw new InvalidOperationException("Profile has no contract offsets");
+        return source =>
+        {
+            identity(source);
+            if (source.ReadUInt64(address + (ulong)S.Job) != contract ||
+                source.ReadUInt64(contract) != moduleBase + c.ContractVtableRva ||
+                source.ReadUInt64(contract + (ulong)S.JobPerson) != address + (ulong)S.JobPersonAnchor)
+                throw new StaleObjectException("The staff contract changed since it was read");
+        };
+    }
+
     /// <summary>Writes only the wage, checking the staff, contract owner and the captured wage.</summary>
     public void SetWage(StaffRecord staff, OfferContract contract, int wage)
     {
         if (wage < 0) throw new ArgumentOutOfRangeException(nameof(wage));
         var c = profile.Contract ?? throw new InvalidOperationException("Profile has no contract offsets");
         var snapshot = Convert.FromHexString(contract.Snapshot);
-        if (staff.Id <= 0 || !S.Kinds.Contains(staff.Kind) || !StaffIdentity.IsCurrent(staff, memory, moduleBase, S) ||
-            BitConverter.ToInt32(memory.Read(staff.Address + (ulong)S.Id, 4)) != staff.Id ||
-            memory.ReadUInt64(staff.Address + (ulong)S.Job) != contract.Address ||
-            memory.ReadUInt64(contract.Address) != moduleBase + c.ContractVtableRva ||
-            memory.ReadUInt64(contract.Address + (ulong)S.JobPerson) != staff.Address + (ulong)S.JobPersonAnchor ||
+        if (staff.Id <= 0 || !S.Kinds.Contains(staff.Kind) ||
             c.Wage < 0 || snapshot.Length < c.Wage + 4 || BitConverter.ToInt32(snapshot, c.Wage) != contract.Wage)
             throw new StaleObjectException($"{staff.DisplayName}'s contract changed since it was read");
         ulong address = contract.Address + (ulong)c.Wage;
         var before = BitConverter.GetBytes(contract.Wage);
         var after = BitConverter.GetBytes(wage);
-        if (!memory.Read(address, 4).AsSpan().SequenceEqual(before)) throw new StaleObjectException("Wage changed since it was read");
-        if (!memory.TryWrite(address, after) || !memory.Read(address, 4).AsSpan().SequenceEqual(after))
-            throw new MemoryAccessException("Could not write staff wage");
+        using var scope = History.ChangeContext.Describe("Wage");
+        MemoryWriteBatch.RunGuarded(memory, CurrentGuard(staff, contract.Address), staged =>
+        {
+            if (!staged.Read(address, 4).AsSpan().SequenceEqual(before)) throw new StaleObjectException("Wage changed since it was read");
+            if (!staged.TryWrite(address, after)) throw new MemoryAccessException("Could not write staff wage");
+        });
     }
 
     bool IsStaff(StaffRecord staff)

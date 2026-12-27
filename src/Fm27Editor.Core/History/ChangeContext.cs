@@ -10,6 +10,9 @@ public static class ChangeContext
 {
     [ThreadStatic] static ChangeLabel? current;
 
+    [ThreadStatic] static Action<Memory.IProcessMemory>? guard;
+    internal static Action<Memory.IProcessMemory>? CurrentGuard => guard;
+
     public static string? Current => current?.Name;
     public static ChangeLabel? CurrentLabel => current;
 
@@ -22,6 +25,16 @@ public static class ChangeContext
         current = label;
         return new Scope();
     }
+
+    /// <summary>Keep the review row's label while adding an identity check to its history entry.</summary>
+    internal static IDisposable GuardUndo(Action<Memory.IProcessMemory> validate)
+    {
+        var previous = guard;
+        guard += validate;
+        return new Restore(previous);
+    }
+
+    sealed class Restore(Action<Memory.IProcessMemory>? previous) : IDisposable { public void Dispose() => guard = previous; }
 
     /// <summary>
     /// The announced name, or else one read off the code doing the write: the nearest Fm27Editor.Core method that is not the

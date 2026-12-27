@@ -81,7 +81,11 @@ Yêu cầu mạng duy nhất của app là một lần kiểm tra khi mở xem G
 ## Điểm nổi bật
 
 ### Mass Edit (`Ctrl+M`)
-Sửa hàng trăm cầu thủ, nhân sự, CLB hay quốc gia cùng lúc bằng bộ lọc của Advanced Search. Chọn **Set to** hoặc **Change by**, xem trước từng dòng cũ → mới và bỏ tick phần không muốn trước khi ghi; hỗ trợ Undo cả lượt, theo từng người hoặc theo từng trường.
+Chọn cầu thủ, nhân viên, CLB hoặc quốc gia cần sửa. Kiểm tra số đối tượng, chọn **Đặt thành** hoặc **Tăng / giảm thêm**, rồi xem giá trị cũ và mới. Bỏ chọn từng dòng muốn giữ nguyên. Nếu quá trình bị dừng, mở **Lịch sử** để xem những thay đổi đã ghi. Có thể hoàn tác cả nhóm khi FM vẫn giữ các giá trị vừa sửa.
+
+**Tuổi** được tính theo ngày trong save. Kiểm tra cả tuổi và ngày sinh trước khi áp dụng. Cầu thủ kiêm HLV có thể dùng chung ngày sinh trên hai hồ sơ. Editor gộp các yêu cầu giống nhau. Nếu hai mức tuổi khác nhau, hãy bỏ một yêu cầu rồi xem lại.
+
+Nếu phiên bản trước đã ghi sai tuổi, hãy hoàn tác khi lịch sử còn lưu hoặc nạp save trước lần sửa đó. Cập nhật editor không thể tự khôi phục ngày sinh đã mất.
 
 ### Training Rating của HLV
 FM tính số sao huấn luyện từ chỉ số chuyên môn kết hợp với **Determination**, **Authority** và **Motivating** (tính hai lần). Editor dùng đúng công thức này nên số sao khớp với game:
@@ -119,7 +123,7 @@ dotnet run --project src/Fm27Editor.App -c Release
 Đóng gói bản macOS NativeAOT `.app` và `.dmg` (`dist/Fm27Editor-mac-arm64.dmg`):
 
 ```bash
-VERSION=1.5.3 scripts/package-mac.sh
+scripts/package-mac.sh
 ```
 
 Chạy `Fm27Editor.Tools` khi game đang mở và đã nạp save (lệnh ghi cần cờ `--write`, không có sẽ chỉ in kế hoạch):
@@ -191,7 +195,18 @@ Tiếp theo:
 
 Dự án không liên kết hay được bảo trợ bởi Sports Interactive hoặc SEGA; Football Manager là nhãn hiệu của họ. Can thiệp RAM có thể làm hỏng save, hãy luôn sao lưu trước khi dùng và thử trên save nháp nếu chưa chắc. **Không bảo hành, không chịu trách nhiệm:** phần mềm cung cấp "nguyên trạng".
 
-Nếu save bị lỗi hoặc crash, bấm biểu tượng **con bọ** ở góc dưới bên phải app để xuất file zip chẩn đoán ra Desktop (gồm mô tả của bạn, trạng thái app/game và nhật ký ghi của 10 lần chạy gần nhất tại `%LOCALAPPDATA%\Fm27Editor\logs`). Không kèm file save, không tự upload và tên thư mục được cắt chỉ còn tên cuối. Kiểm tra lại file zip rồi gửi kèm tên bản game bạn dùng (Steam, Game Pass hoặc Mac/Touch) qua [GitHub Issues](https://github.com/Jackhamerp24/Football-Manager-27-Editor/issues) hoặc email **vuquyduong2004@gmail.com**.
+Nếu thấy thông tin bị sửa sai, hãy dừng trước khi lưu trong FM và kiểm tra **Lịch sử**. Nếu editor bị văng, mở lại để lấy log phiên trước.
+
+Bấm **Báo lỗi** ở thanh trạng thái, cửa sổ chỉnh sửa hàng loạt hoặc màn hình xem trước. Ghi kết quả mong muốn và thực tế. Bấm **Tạo ZIP** rồi **Mở thư mục**. Kiểm tra file trước khi chia sẻ. ZIP gồm trạng thái game và editor, trình tự thao tác, tên và ID trong game, thay đổi gần đây, lỗi và log của tối đa 10 phiên. Mặc định không kèm save và không tự gửi.
+
+**Gửi riêng kèm save (bản phát triển 1.6.0)** — Khi editor đang kết nối với save, bật **Tìm bản lưu mới**. Sao chép tên gợi ý rồi chọn **Save As → Local** trong FM, lưu vào thư mục games mặc định để giữ nguyên bản gốc. Quay lại cửa sổ báo lỗi trước khi qua ngày. Kiểm tra tên, thời điểm và dung lượng trước khi xác nhận. Save thông thường chỉ được nhận diện nếu FM cũng cập nhật đường dẫn vừa lưu. Nếu không tìm thấy file, bỏ chọn để gửi log. Chưa hỗ trợ Touch và save chỉ có trên đám mây.
+
+ZIP có chữ **PRIVATE** chứa toàn bộ save. Chỉ gửi riêng qua email hoặc liên kết giới hạn quyền truy cập. Không đăng file này lên issue công khai. Editor giữ nguyên bản sao trong FM.
+
+Chọn một trong hai cách gửi báo lỗi và tự đính kèm file ZIP.
+
+- **GitHub công khai** — [Mở issue mới](https://github.com/Jackhamerp24/Football-Manager-27-Editor/issues/new?template=bug_report.md) rồi đính kèm ZIP.
+- **Email cá nhân của tác giả** — Bấm **Soạn email** hoặc gửi ZIP đến [vuquyduong2004@gmail.com](mailto:vuquyduong2004@gmail.com). Bạn không cần tài khoản GitHub.
 
 ## AI Acknowledgments
 

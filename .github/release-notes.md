@@ -1,11 +1,12 @@
 ## FM 27.2.1+2536568
 
 - Supports Steam and Xbox Game Pass on Windows, and Steam and Football Manager Touch (Apple Arcade) on Apple silicon Macs.
-- **Club squads** — The editor identifies the first team from the club's team list and rechecks playing-team links if the squad appears empty.
-- **Staff moves** — Move staff into empty departments and retain more existing roles. Both destination pickers now wait for the full club list.
-- **Immediate transfers** — Players on loan can move from a reserve squad at either club when their membership and contract are verified. Ambiguous cases still stop before writing.
+- **Mass Edit age fix** — Review ages and birth dates together. The editor verifies both after writing and detects shared player-coach birthdays. Updating cannot recover previously changed dates. Use Undo while available or restore an earlier save.
+- **Staff appointments** — Change roles inside a club or during a move. Select a youth or reserve squad, appoint a director of football, or replace a manager. Eligible first-team managers can swap jobs or sign new contracts. News and career history are unchanged.
+- **Transfers and Undo** — More reserve-team contracts are supported. Review affected records before applying changes and see how far an interrupted Undo progressed.
+- **Report a bug** — Create a local ZIP with recent changes, errors and a timeline. Review it before posting to GitHub or emailing it privately. Nothing is sent automatically.
 
-Back up your save before editing. The new move logic was tested in game on Windows. Mac checks used simulated memory with the Steam and Touch profiles.
+Back up your save before editing. Staff changes were checked after Continue on Windows Steam and Game Pass. Persistence after a full restart remains unverified. New Mac staff changes were tested in simulation only. Touch lacks some appointment options.
 
 ## Which file do I download?
 
@@ -26,11 +27,12 @@ Back up your save before editing. The new move logic was tested in game on Windo
 ## FM 27.2.1+2536568 trên Windows và Mac
 
 - Hỗ trợ Steam và Xbox Game Pass trên Windows, Steam và Football Manager Touch (Apple Arcade) trên Mac chip Apple.
-- **Đội hình CLB** — Editor xác định đội một từ danh sách đội của CLB và kiểm tra lại đội đang thi đấu của từng cầu thủ nếu danh sách trống.
-- **Chuyển nhân viên** — Có thể chuyển vào phòng ban trống và giữ thêm một số chức danh hiện tại. Khi chuyển cầu thủ hoặc nhân viên, editor chờ tải đủ danh sách CLB trước khi cho chọn.
-- **Chuyển nhượng ngay** — Hỗ trợ cầu thủ thuộc đội dự bị của CLB chủ quản hoặc CLB mượn khi xác minh được hợp đồng và đội hình. Editor vẫn dừng trước khi ghi nếu dữ liệu chưa rõ.
+- **Sửa lỗi tuổi trong Mass Edit** — Xem và kiểm tra cả tuổi lẫn ngày sinh, kể cả khi cầu thủ kiêm nhiệm công việc huấn luyện. Bản cập nhật không tự khôi phục ngày sinh đã sửa sai. Hãy dùng Undo nếu còn lịch sử hoặc nạp bản sao lưu cũ.
+- **Bổ nhiệm nhân viên** — Đổi chức vụ trong CLB hoặc khi chuyển đội. Chọn đội trẻ, đội dự bị, bổ nhiệm giám đốc bóng đá hoặc thay HLV. HLV trưởng đội một đủ điều kiện có thể đổi chỗ hoặc ký hợp đồng mới. Tin tức và lịch sử nghề nghiệp chưa thay đổi.
+- **Chuyển nhượng và Undo** — Hỗ trợ thêm hợp đồng ở đội dự bị. Xem trước đối tượng bị ảnh hưởng và theo dõi tiến độ khi Undo bị gián đoạn.
+- **Báo lỗi** — Tạo ZIP chứa các thao tác gần đây, lỗi và diễn biến theo thời gian. Bạn có thể kiểm tra rồi đăng lên GitHub hoặc gửi riêng qua email. Editor không tự gửi dữ liệu.
 
-Hãy sao lưu save trước khi chỉnh sửa. Các thay đổi về chuyển người đã được kiểm tra trong game trên Windows. Trên Mac, các bài kiểm tra dùng bộ nhớ mô phỏng với profile Steam và Touch.
+Hãy sao lưu save trước khi chỉnh sửa. Các thay đổi nhân viên đã được kiểm tra sau Continue trên Steam và Game Pass cho Windows. Chưa xác minh sau khi tắt game rồi mở lại. Trên Mac, các thay đổi mới về nhân viên chỉ được kiểm thử mô phỏng. Touch thiếu một số lựa chọn bổ nhiệm.
 
 ## Tải file nào?
 

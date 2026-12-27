@@ -11,7 +11,7 @@ public static class StaffChangeLabels
         if (profile.Staff is not { } s) return null;
         var map = new Dictionary<ulong, ChangeLabel>();
         foreach (var (attribute, (offset, scaled)) in s.Attributes)
-            map[staff.StaffAddress + (ulong)offset] = new(PlayerChangeLabels.Words(attribute.ToString()), scaled ? Math.Max(1, profile.AttributeScale) : 1);
+            map[staff.StaffAddress + (ulong)offset] = new(PlayerChangeLabels.Words(attribute.ToString()), scaled ? Math.Max(1, profile.AttributeScale) : 1, Kind: ChangeValueKind.StaffRating);
         if (staff.Kind.Manager)
             foreach (var (attribute, offset) in s.ManagerAttributes)
                 map[staff.StaffAddress + (ulong)offset] = new(PlayerChangeLabels.Words(attribute.ToString()));

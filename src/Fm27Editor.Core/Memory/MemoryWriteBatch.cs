@@ -14,7 +14,7 @@ public sealed class MemoryWriteBatch(IProcessMemory memory, bool coalesceAdjacen
 
     public bool TryRead(ulong address, Span<byte> destination)
     {
-        var bytes = new byte[destination.Length];
+        Span<byte> bytes = destination.Length <= 256 ? stackalloc byte[destination.Length] : new byte[destination.Length];
         if (!memory.TryRead(address, bytes)) return false;
         for (int i = 0; i < bytes.Length; i++)
         {
@@ -29,7 +29,7 @@ public sealed class MemoryWriteBatch(IProcessMemory memory, bool coalesceAdjacen
 
     public bool TryWrite(ulong address, ReadOnlySpan<byte> data)
     {
-        var before = new byte[data.Length];
+        Span<byte> before = data.Length <= 256 ? stackalloc byte[data.Length] : new byte[data.Length];
         if (!TryRead(address, before)) return false;
         if (!coalesceAdjacentWrites) writeStarts.Add(address);
         for (int i = 0; i < data.Length; i++)
@@ -41,7 +41,9 @@ public sealed class MemoryWriteBatch(IProcessMemory memory, bool coalesceAdjacen
         return true;
     }
 
-    public void Commit()
+    public void Commit() => Commit(null);
+
+    public void Commit(Action? verify, Action? validateRestore = null)
     {
         // Preserve first-write order (initialize buffers before publishing their pointers).
         var writes = new List<PlannedWrite>();
@@ -50,20 +52,41 @@ public sealed class MemoryWriteBatch(IProcessMemory memory, bool coalesceAdjacen
             ulong start = order[i];
             int end = i + 1;
             while (end < order.Count && order[end] == order[end - 1] + 1 && !writeStarts.Contains(order[end])) end++;
-            var addresses = order.GetRange(i, end - i);
-            writes.Add(new(start, addresses.Select(a => original[a]).ToArray(), addresses.Select(a => pending[a]).ToArray(), "compound edit"));
+            var expected = new byte[end - i];
+            var values = new byte[end - i];
+            for (int j = i; j < end; j++)
+            {
+                expected[j - i] = original[order[j]];
+                values[j - i] = pending[order[j]];
+            }
+            writes.Add(new(start, expected, values, "compound edit"));
             i = end;
         }
         var guards = new List<PlannedWrite>();
-        var keys = original.Keys.Order().ToArray();
+        var keys = original.Keys.ToArray();
+        Array.Sort(keys);
         for (int i = 0; i < keys.Length;)
         {
             int end = i + 1;
             while (end < keys.Length && keys[end] == keys[end - 1] + 1) end++;
-            guards.Add(new(keys[i], keys[i..end].Select(a => original[a]).ToArray(), [], "compound edit snapshot"));
+            var expected = new byte[end - i];
+            for (int j = i; j < end; j++) expected[j - i] = original[keys[j]];
+            guards.Add(new(keys[i], expected, [], "compound edit snapshot"));
             i = end;
         }
-        FutureTransferTransaction.Apply(memory, guards, writes);
+        FutureTransferTransaction.Apply(memory, guards, writes, verify, validateRestore);
+    }
+
+    /// <summary>Keep the same owner through preflight, write verification, failure recovery and history undo.</summary>
+    public static void RunGuarded(IProcessMemory memory, Action<IProcessMemory> validate, Action<IProcessMemory> prepare,
+        bool coalesceAdjacentWrites = false)
+    {
+        var batch = new MemoryWriteBatch(memory, coalesceAdjacentWrites);
+        validate(batch);
+        prepare(batch);
+        using var scope = History.ChangeContext.GuardUndo(validate);
+        void CheckOwner() => validate(memory);
+        batch.Commit(CheckOwner, CheckOwner);
     }
 
     public static T Run<T>(IProcessMemory memory, Func<IProcessMemory, T> prepare)

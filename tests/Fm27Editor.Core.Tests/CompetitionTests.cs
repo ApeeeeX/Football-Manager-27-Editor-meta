@@ -186,4 +186,32 @@ public class CompetitionTests
         Assert.Throws<StaleObjectException>(() => writer.SetSubstitutionRules(afterColour, 0x11));
         Assert.Equal(writes, memory.Writes);
     }
+
+    [Fact]
+    public void Reputation_mirrors_rollback_together_after_partial_failure()
+    {
+        var competition = Build()[0];
+        var fault = new WriteFaultMemory(_m) { Failure = 2 };
+        var writer = new CompetitionWriter(fault, _w.Profile, TestWorld.ModuleBase);
+        Assert.Throws<MemoryAccessException>(() => writer.SetReputation(competition, 200));
+        Assert.Equal(new byte[] { 189, 0, 189, 0 }, _m.Read(PremierLeague + 0x188, 4));
+    }
+
+    [Fact]
+    public void Stale_colour_or_reused_competition_id_prevents_the_whole_page()
+    {
+        var competition = Build()[0];
+        var writer = new CompetitionWriter(_m, _w.Profile, TestWorld.ModuleBase);
+        Assert.True(_m.TryWrite(PremierLeague + 0x130, [1]));
+        int writes = _m.Writes;
+        Assert.Throws<StaleObjectException>(() => writer.ApplyPage(competition, staged =>
+        {
+            staged.SetReputation(competition, 200);
+            staged.SetColour(competition, CompetitionColour.Foreground, 0);
+        }));
+        Assert.Equal(writes, _m.Writes);
+        Assert.True(_m.TryWrite(PremierLeague + 0x0C, BitConverter.GetBytes(12)));
+        Assert.Throws<StaleObjectException>(() => writer.SetReputation(competition, 200));
+        Assert.Equal(new byte[] { 189, 0, 189, 0 }, _m.Read(PremierLeague + 0x188, 4));
+    }
 }

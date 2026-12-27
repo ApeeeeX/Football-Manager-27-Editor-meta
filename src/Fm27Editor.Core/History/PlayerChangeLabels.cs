@@ -12,7 +12,7 @@ public static class PlayerChangeLabels
     public static Func<ulong, int, ChangeLabel?> For(OffsetProfile profile, ulong player, uint? vtable = null)
     {
         var byOffset = new Dictionary<int, ChangeLabel>();
-        foreach (var (attribute, offset) in profile.Attributes) byOffset[offset] = new(Words(attribute.ToString()), Math.Max(1, profile.AttributeScale));
+        foreach (var (attribute, offset) in profile.Attributes) byOffset[offset] = new(Words(attribute.ToString()), Math.Max(1, profile.AttributeScale), Kind: ChangeValueKind.PlayerRating);
         foreach (var (attribute, offset) in profile.Personality) byOffset[offset] = new(Words(attribute.ToString()));
         foreach (var (position, offset) in profile.Positions) byOffset[offset] = new(Words(position.ToString()));
         var f = profile.Fields;

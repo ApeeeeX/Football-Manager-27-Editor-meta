@@ -507,7 +507,7 @@ public sealed partial class MainWindow
         public Button? Save;
         public TextBlock? RcaValue;
         public Func<bool>? InformationDirty;
-        public Func<bool>? SaveInformation;
+        public Action<PlayerPage>? SaveInformation;
     }
 
     readonly WrapPanel moduleBar = new() { Orientation = Orientation.Horizontal };

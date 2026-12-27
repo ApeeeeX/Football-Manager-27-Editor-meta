@@ -76,6 +76,7 @@ internal sealed class NationScreen(IScreenHost host)
     readonly Dictionary<ulong, int> squadTeam = [];
     IReadOnlyList<AgreementTargetOption>? agreementOrganisations;
     // What the open page was built from, for the save.
+    IReadOnlyDictionary<NationField, ulong?> targets = new Dictionary<NationField, ulong?>();
     IReadOnlyDictionary<NationField, long> snapshot = new Dictionary<NationField, long>();
     ulong continentNow;
     IReadOnlyList<ContinentRecord> continents = [];
@@ -161,6 +162,7 @@ internal sealed class NationScreen(IScreenHost host)
         var session = Host.Backend.Session;
         var values = session.NationFields.ReadAll(n.Address);
         snapshot = values;
+        targets = values.Keys.ToDictionary(field => field, field => session.NationFields.AddressOf(n.Address, field));
         var nations = Rows.Select(r => r.Nation).ToArray();
 
         Control Value(NationField f, long original)
@@ -812,6 +814,7 @@ internal sealed class NationScreen(IScreenHost host)
 
         var removals = draft.AgreementRemovals.Values.ToArray();
         var before = snapshot;
+        var reviewedTargets = targets;
         var continentList = continents;
         ulong continentBefore = continentNow;
         var rowNations = Rows.Select(x => x.Nation).ToArray();
@@ -906,7 +909,11 @@ internal sealed class NationScreen(IScreenHost host)
                 agreements.Remove(n.Address, current);
             }
 
-            foreach (var (f, value) in fieldValues) fieldAccess.Set(n.Address, f, before[f], value);
+            fieldAccess.ApplyPage(n, fieldValues.Select(pair =>
+            {
+                var (f, value) = pair;
+                return new NationMassChange(n, f, before[f], value, reviewedTargets[f] ?? 0);
+            }).ToArray());
             foreach (var (rival, value) in rivals) session.NationRivalries.SetValue(rival, value);
             foreach (var p in preferences)
             {

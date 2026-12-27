@@ -295,4 +295,40 @@ public class StadiumTests
         Assert.Throws<StaleObjectException>(() => Writer().SetSeatColour(s, 0xFFE10000u));
         Assert.Equal(writes, _w.Memory.Writes);
     }
+
+    [Fact]
+    public void Stale_stands_block_coordinates_and_failed_second_coordinate_restores_both()
+    {
+        var stadium = Repo().LoadAll()[0];
+        var original = _w.Bytes(Ot, 0xC0);
+        var fault = new WriteFaultMemory(_w.Memory) { Failure = 2 };
+        var writer = new StadiumWriter(fault, _w.Profile, TestWorld.ModuleBase);
+        Assert.Throws<MemoryAccessException>(() => writer.ApplyPage(stadium, false,
+            staged => staged.SetCoordinates(stadium, 22.25f, 11.125f)));
+        Assert.Equal(original, _w.Bytes(Ot, 0xC0));
+        Assert.True(_w.Memory.TryWrite(Ot + 0x20, BitConverter.GetBytes(Stands + 8)));
+        int writes = _w.Memory.Writes;
+        Assert.Throws<StaleObjectException>(() => Writer().ApplyPage(stadium, true,
+            staged => staged.SetCoordinates(stadium, 1, 2)));
+        Assert.Equal(writes, _w.Memory.Writes);
+    }
+
+    [Fact]
+    public void Changing_stadium_owner_after_review_does_not_move_the_edit_to_another_club()
+    {
+        const ulong club = 0x73000000;
+        var c = _w.Memory.Map(club, 0x180);
+        TestWorld.Set64(c, 0, TestWorld.ModuleBase + 0x4CDA1F8);
+        BitConverter.GetBytes(868).CopyTo(c, 12);
+        Assert.True(_w.Memory.TryWrite(Ot + 0x90, BitConverter.GetBytes(club)));
+        var entry = new Clubs.ClubEntry(club, 868, "Club", null, 0, []);
+        var stadium = Repo().LoadAll()[0];
+        var change = Assert.Single(StadiumMassEdit.Plan([entry], [stadium], StadiumField.Capacity, MassEditMode.Set, 75000,
+            1, 200000, _w.Memory, _w.Profile, TestWorld.ModuleBase));
+        Assert.Equal(74879, change.Before);
+        Assert.True(_w.Memory.TryWrite(Ot + 0x90, new byte[8]));
+        int writes = _w.Memory.Writes;
+        Assert.Throws<StaleObjectException>(() => StadiumMassEdit.Apply(change, _w.Memory, _w.Profile, TestWorld.ModuleBase));
+        Assert.Equal(writes, _w.Memory.Writes);
+    }
 }

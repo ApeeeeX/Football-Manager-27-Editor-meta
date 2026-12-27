@@ -50,7 +50,13 @@ public sealed class EditorBackend : IEditorBackend, IDisposable
             session = attached;
             SaveChanged = false;
             // The window owns the complete load barrier; catalogue reads and shared initialization follow this attach.
-            var journal = new ChangeJournal();
+            var journal = new ChangeJournal { DescribeFailure = UserMessage.For };
+            journal.Restored += entries =>
+            {
+                if (!ReferenceEquals(session, attached) || Freezer is not { } freezer) return;
+                try { freezer.AcceptUndo(entries); }
+                catch (Exception ex) { StopFreezer(ex.Message); FlightRecorder.Current?.Log("freezer", ex.ToString()); }
+            };
             var recorder = FlightRecorder.Current;
             recorder?.Log("game", $"attached {attached.Profile.Build}; writable {attached.CanWrite}");
             if (attached.Memory is Fm27Editor.Core.Memory.IMemoryWriteObserver observer)
@@ -62,7 +68,7 @@ public sealed class EditorBackend : IEditorBackend, IDisposable
                 };
                 observer.OnAllocate = journal.NoteAllocation;
             }
-            Edits = new EditService(attached.Writer, attached.Players, AcceptFrozenEdit, journal, p => PlayerChangeLabels.For(attached.Profile, p.Address)) { Blocked = () => SaveChanged || !ReferenceEquals(session, attached) };
+            Edits = new EditService(attached.Writer, attached.Players, AcceptFrozenEdit, journal, p => PlayerChangeLabels.For(attached.Profile, p.Address, p.VtableRva)) { Blocked = () => SaveChanged || !ReferenceEquals(session, attached) };
             State = new(ConnectionStatus.Connected, attached.CanWrite ? attached.Profile.Build :
                 $"{attached.Profile.Build} ({(attached.HasVerifiedWrites ? "limited editing" : "read-only")})");
         }
@@ -89,7 +95,7 @@ public sealed class EditorBackend : IEditorBackend, IDisposable
     public void TickFreezer()
     {
         if (SaveChanged || Freezer is not { } freezer || (freezer.Players.Count == 0 && freezer.Clubs.Count == 0 && freezer.Staff.Count == 0)) return;
-        try { Edits.ExecuteUnrecorded(() => freezer.Tick()); }
+        try { Edits.TryTick(() => freezer.Tick()); }
         catch (Exception ex) { Freezer = null; FreezeError = ex.Message; }
     }
 
@@ -130,11 +136,19 @@ public sealed class EditorBackend : IEditorBackend, IDisposable
 /// <summary>A write was refused because the game now holds another save than the one the editor read.</summary>
 public sealed class SaveChangedException() : Exception("A different save is loaded in the game. Press Load Game first.");
 
-public sealed record EditRecord(ulong Entity, string Field, int OldValue, int NewValue, DateTimeOffset Time, bool Succeeded, string? Error);
+public sealed record EditRecord(ulong Entity, string Field, int OldValue, int NewValue, DateTimeOffset Time, bool Succeeded, string? Error)
+{
+    internal int? PlayerId { get; init; }
+    internal uint Vtable { get; init; }
+    internal byte? RawBefore { get; init; }
+    internal byte? RawAfter { get; init; }
+}
 public interface IEditService
 {
     IReadOnlyList<EditRecord> History { get; }
     PlayerRecord Apply(PlayerRecord player, FieldDescriptor<PlayerRecord> field, int value);
+    PlayerRecord ApplyPage(PlayerRecord player, IReadOnlyDictionary<FieldDescriptor<PlayerRecord>, int> values,
+        Action<PlayerPage>? extra = null, string title = "Page save") => throw new NotSupportedException("Page edits require a transactional editor");
     PlayerRecord Undo(PlayerRecord player, FieldDescriptor<PlayerRecord> field, EditRecord record);
     void Execute(Action action);
 
@@ -161,6 +175,7 @@ public interface IEditService
 
     /// <summary>Runs <paramref name="action"/> without recording it (the freezer's ticks).</summary>
     void ExecuteUnrecorded(Action action) => Execute(action);
+    void TryTick(Action action) => ExecuteUnrecorded(action);
 }
 
 sealed class NoGroup : IDisposable
@@ -179,9 +194,28 @@ public sealed class EditService(PlayerWriter writer, PlayerRepository players, A
     public ChangeJournal? Journal => journal;
     readonly Dictionary<(string, string), Func<ulong, int, ChangeLabel?>> labelers = [];
     public void RegisterLabels(string kind, string entity, Func<ulong, int, ChangeLabel?> labeler) { lock (labelers) labelers[(kind, entity)] = labeler; }
-    public IDisposable Group(string kind, string entity, string title, Func<ulong, int, ChangeLabel?>? labeler = null) =>
-        journal is null ? NoGroup.Instance : journal.Begin(kind, entity, title, labeler ?? Registered(kind, entity));
-    Func<ulong, int, ChangeLabel?>? Registered(string kind, string entity) { lock (labelers) return labelers.GetValueOrDefault((kind, entity)); }
+    // Bulk scopes are synchronous. Hold the same re-entrant gate for their whole lifetime so a
+    // background write cannot join an unrelated history group between two records.
+    public IDisposable Group(string kind, string entity, string title, Func<ulong, int, ChangeLabel?>? labeler = null)
+    {
+        if (journal is null) return NoGroup.Instance;
+        Monitor.Enter(gate);
+        try { return new LockedGroup(gate, journal.Begin(kind, entity, title, labeler ?? labelers.GetValueOrDefault((kind, entity)))); }
+        catch { Monitor.Exit(gate); throw; }
+    }
+
+    sealed class LockedGroup(object gate, IDisposable group) : IDisposable
+    {
+        bool disposed;
+        public void Dispose()
+        {
+            if (disposed) return;
+            disposed = true;
+            try { group.Dispose(); }
+            finally { Monitor.Exit(gate); }
+        }
+    }
+
     public Func<(string Kind, string Entity)?>? ContextProvider { get; set; }
     public void Execute(Action action)
     {
@@ -189,38 +223,116 @@ public sealed class EditService(PlayerWriter writer, PlayerRepository players, A
         var (kind, entity) = ContextProvider?.Invoke() ?? ("Other", "Edits");
         lock (gate) { CheckAllowed(); using (Group(kind, entity, "Edit")) action(); }
     }
-    public void ExecuteUnrecorded(Action action) { lock (gate) { CheckAllowed(); action(); } }
-    public PlayerRecord Apply(PlayerRecord player, FieldDescriptor<PlayerRecord> field, int value)
+    // A timer on the UI thread must never wait behind a long edit or Undo.
+    public void TryTick(Action action)
     {
-        CheckAllowed();
-        using var scope = Group("Player", player.DisplayName, "Page save", playerLabels?.Invoke(player));
+        if (!Monitor.TryEnter(gate)) return;
+        try { CheckAllowed(); action(); }
+        finally { Monitor.Exit(gate); }
+    }
+    public void ExecuteUnrecorded(Action action) { lock (gate) { CheckAllowed(); action(); } }
+    public void Execute(string kind, string entity, string title, Action action, Func<ulong, int, ChangeLabel?>? labeler = null)
+    {
         lock (gate)
         {
             CheckAllowed();
-            int old = field.Read(player);
+            using var scope = Group(kind, entity, title, labeler);
+            try { action(); }
+            catch (Exception ex)
+            {
+                FlightRecorder.Current?.Log("edit", $"{kind} {title} failed: {ex}");
+                throw;
+            }
+        }
+    }
+
+    public PlayerRecord Apply(PlayerRecord player, FieldDescriptor<PlayerRecord> field, int value) =>
+        ApplyPage(player, new Dictionary<FieldDescriptor<PlayerRecord>, int> { [field] = value });
+
+    public PlayerRecord ApplyPage(PlayerRecord player, IReadOnlyDictionary<FieldDescriptor<PlayerRecord>, int> values,
+        Action<PlayerPage>? extra = null, string title = "Page save") =>
+        Commit(player, values, extra, title, null);
+
+    static byte? Raw(PlayerRecord p, FieldDescriptor<PlayerRecord> f) =>
+        f.Kind == FieldKind.Rating20 && f.Group is not ("Personality" or "Positions") &&
+        Enum.TryParse<PlayerAttribute>(f.Id, out var attribute) ? p.Raw(attribute) : null;
+
+    PlayerRecord Commit(PlayerRecord player, IReadOnlyDictionary<FieldDescriptor<PlayerRecord>, int> values,
+        Action<PlayerPage>? extra, string title, byte? restore)
+    {
+        lock (gate)
+        {
+            CheckAllowed();
+            var labels = playerLabels?.Invoke(player);
+            var validate = writer.UndoGuard(player);
+            ChangeLabel Label(ulong address, int size)
+            {
+                var label = labels?.Invoke(address, size) ?? ChangeContext.CurrentLabel ?? new ChangeLabel(ChangeContext.Current ?? title);
+                return label with { ValidateUndo = validate + label.ValidateUndo };
+            }
+
+            var changes = values.Select(k => (Field: k.Key, Before: k.Key.Read(player), After: k.Value)).ToArray();
+            PlayerRecord fresh = null!;
+            void Record(Exception? error)
+            {
+                foreach (var (field, before, after) in changes)
+                    history.Add(new(player.Address, field.Id, before, after, DateTimeOffset.Now, error is null, error?.Message)
+                    {
+                        PlayerId = player.Id, Vtable = player.VtableRva, RawBefore = Raw(player, field),
+                        RawAfter = error is null ? Raw(fresh, field) : null
+                    });
+            }
+
+            using var scope = journal?.Begin("Player", player.DisplayName, title, Label, player.Address);
+            var log = FlightRecorder.Current;
+            log?.Log("edit", $"begin {title} playerId={player.Id} " + string.Join(", ", changes.Select(c => $"{c.Field.Id}={c.Before}->{c.After}")));
             try
             {
-                if (field.Write is null) throw new InvalidOperationException("Field is read-only");
-                field.Write(writer, player, value);
-                history.Add(new(player.Address, field.Id, old, value, DateTimeOffset.Now, true, null));
+                writer.ApplyPage(player, page =>
+                {
+                    foreach (var (field, _, value) in changes)
+                    {
+                        if (field.Write is null) throw new InvalidOperationException("Field is read-only");
+                        if (restore is { } raw)
+                            page.Writer.SetAttributeRaw(player, Enum.Parse<PlayerAttribute>(field.Id), raw);
+                        else field.Write(page.Writer, player, value);
+                    }
+                    extra?.Invoke(page);
+                    CheckAllowed();
+                }, () =>
+                {
+                    fresh = players.Reload(player.Address) ?? throw new StaleObjectException("Player no longer exists");
+                    fresh.GameDate = player.GameDate;
+                    if (fresh.Id != player.Id || fresh.VtableRva != player.VtableRva)
+                        throw new StaleObjectException("Player identity changed during save");
+                    foreach (var (field, _, value) in changes)
+                        if (field.Read(fresh) != value || (restore.HasValue && Raw(fresh, field) != restore))
+                            throw new StaleObjectException($"Player field verification failed: {field.Id} expected {value}, read {field.Read(fresh)}");
+                });
             }
             catch (Exception ex)
             {
-                history.Add(new(player.Address, field.Id, old, value, DateTimeOffset.Now, false, ex.Message));
+                Record(ex);
+                log?.Log("edit", $"failed {title} playerId={player.Id} {ex}");
                 throw;
             }
-            var fresh = players.Reload(player.Address) ?? throw new StaleObjectException("Player no longer exists");
-            onApplied?.Invoke(fresh, field.Id);
+            Record(null);
+            log?.Log("edit", $"verified {title} playerId={player.Id} fields={changes.Length}");
+            foreach (var (field, _, _) in changes) onApplied?.Invoke(fresh, field.Id);
             return fresh;
         }
     }
+
     public PlayerRecord Undo(PlayerRecord player, FieldDescriptor<PlayerRecord> field, EditRecord record)
     {
         lock (gate)
         {
-            if (!record.Succeeded || record.Entity != player.Address || record.Field != field.Id || field.Read(player) != record.NewValue)
+            if (!record.Succeeded || !history.Any(r => ReferenceEquals(r, record)) || record.Entity != player.Address ||
+                record.PlayerId != player.Id || record.Vtable != player.VtableRva || record.Field != field.Id ||
+                field.Read(player) != record.NewValue || Raw(player, field) != record.RawAfter)
                 throw new StaleObjectException("Cannot undo: the value or player has changed");
-            return Apply(player, field, record.OldValue);
+            return Commit(player, new Dictionary<FieldDescriptor<PlayerRecord>, int> { [field] = record.OldValue },
+                null, "Undo", record.RawBefore);
         }
     }
 }

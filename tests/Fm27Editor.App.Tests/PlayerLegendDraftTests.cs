@@ -5,8 +5,10 @@ namespace Fm27Editor.App.Tests;
 
 public class PlayerLegendDraftTests
 {
-    [Fact]
-    public void Choosing_a_legend_previews_values_until_save_and_keeps_manual_overrides()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Choosing_a_legend_previews_values_until_save_and_keeps_manual_overrides(bool page)
     {
         var world = new TestWorld();
         var repo = new PlayerRepository(world.Memory, world.Profile, TestWorld.ModuleBase);
@@ -29,7 +31,9 @@ public class PlayerLegendDraftTests
         draft.SetLegend(messi);
         draft.Stage(ca, 153);
 
-        draft.SaveLegend(new PlayerWriter(world.Memory, world.Profile, TestWorld.ModuleBase));
+        var writer = new PlayerWriter(world.Memory, world.Profile, TestWorld.ModuleBase);
+        if (page) draft.Save(new EditService(writer, repo));
+        else draft.SaveLegend(writer);
 
         var saved = repo.Reload(player.Address)!;
         Assert.Equal(153, saved.CurrentAbility);

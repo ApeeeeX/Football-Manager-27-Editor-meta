@@ -808,6 +808,7 @@ public sealed partial class MainWindow
                 var now = ReadTerms();
                 if (now.RequiresScheduledTransfer)
                 { warning.Text = Loc.S("Move now supports only the Sell-on percentage. Untick Move now to use the other terms."); warning.IsVisible = true; return; }
+                Core.Diagnostics.FlightRecorder.Current?.Log("transfer", $"preview id={player.Id} from={player.Club?.DisplayName} to={chosen.Club.Id} fee={fee.Value}");
                 plan = backend.Session.Transfers.Plan(player, all, chosen.Club, (int)(fee.Value ?? 0), chosenTeam?.Team);
                 int head = Row();
                 Cell(plan.Seller.DisplayName, head, 1, true); Cell(plan.Buyer.DisplayName, head, 2, true);
@@ -1017,6 +1018,10 @@ public sealed partial class MainWindow
         foreach (var row in loanRows) formStack.Children.Add(row);
         formStack.Children.Add(apply);
         formStack.Children.Add(warning);
+        var reportMove = BuildBugButton(this, () => $"Player #{player.Id} | {warning.Text}");
+        reportMove.IsVisible = warning.IsVisible;
+        warning.PropertyChanged += (_, e) => { if (e.Property == IsVisibleProperty) reportMove.IsVisible = warning.IsVisible; };
+        formStack.Children.Add(reportMove);
 
         var leftCard = UiKit.Card("Transfer Destination", formStack);
         leftCard.VerticalAlignment = VerticalAlignment.Top;

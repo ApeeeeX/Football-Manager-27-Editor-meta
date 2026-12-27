@@ -4,6 +4,12 @@ public static partial class Loc
 {
     static readonly Dictionary<string, string> ViMap = new(StringComparer.Ordinal)
     {
+        ["Choose a birth date from 1900 through the current game date."] = "Chọn ngày sinh từ năm 1900 đến ngày hiện tại trong game.",
+        ["Birth date {0} · Age {1} on {2} · Not saved"] = "Sinh ngày {0} · {1} tuổi vào ngày {2} · Chưa lưu",
+        ["Invalid birth date. Use {0}. The previous date was kept."] = "Ngày sinh không hợp lệ. Dùng định dạng {0}. Đã giữ lại ngày cũ.",
+        ["The saved values did not match. Changes were rolled back. Reload and report this issue."] = "Dữ liệu đọc lại không khớp. Đã hoàn tác thay đổi. Hãy tải lại và báo lỗi.",
+        ["Report a bug"] = "Báo lỗi",
+        ["Edit belongs to a different session"] = "Thay đổi thuộc phiên khác.",
         // Language & Settings
         ["Settings"] = "Cài đặt",
         ["Date format"] = "Định dạng ngày",

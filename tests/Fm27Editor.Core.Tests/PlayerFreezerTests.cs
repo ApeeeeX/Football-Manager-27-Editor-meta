@@ -48,4 +48,25 @@ public class PlayerFreezerTests
         Assert.Equal(40, w.Bytes(TestWorld.Mainoo + 0x188, 1)[0]);
         Assert.Equal(45, w.Bytes(TestWorld.Mainoo + 0x18F, 1)[0]);
     }
+
+    [Fact]
+    public void Undo_adopts_raw_pace_and_leaves_unrelated_crossing_frozen()
+    {
+        var w = new TestWorld();
+        Assert.True(w.Memory.TryWrite(TestWorld.Mainoo + 0x294, BitConverter.GetBytes(12345)));
+        var repo = new PlayerRepository(w.Memory, w.Profile, TestWorld.ModuleBase);
+        var writer = new PlayerWriter(w.Memory, w.Profile, TestWorld.ModuleBase);
+        var player = repo.Reload(TestWorld.Mainoo)!;
+        var frozen = FrozenPlayer.Capture(player, [(PlayerAttribute.Crossing, FreezeMode.Fixed), (PlayerAttribute.Pace, FreezeMode.Fixed)]);
+        var journal = new History.ChangeJournal();
+        journal.Restored += entries => Assert.True(FreezeRunner.AdoptRestored(entries, [frozen], [], [], w.Memory, w.Profile, TestWorld.ModuleBase));
+        writer.SetAttribute(player, PlayerAttribute.Pace, 15);
+        using (journal.Begin("Squad Preset", "Players", "Pace")) journal.Record(TestWorld.Mainoo + 0x185, [66], [75]);
+        frozen.AcceptEdit(repo.Reload(TestWorld.Mainoo)!, PlayerAttribute.Pace);
+        Assert.True(w.Memory.TryWrite(TestWorld.Mainoo + 0x15F, [50]));
+        Assert.Equal(1, journal.UndoAll(journal.ReviewUndo().Revision, w.Memory).Restored);
+        Assert.Equal(1, frozen.Reconcile(repo, writer));
+        Assert.Equal(66, w.Bytes(TestWorld.Mainoo + 0x185, 1)[0]);
+        Assert.Equal(45, w.Bytes(TestWorld.Mainoo + 0x15F, 1)[0]);
+    }
 }

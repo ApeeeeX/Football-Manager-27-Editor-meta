@@ -278,4 +278,18 @@ public class TransferServiceTests
         Assert.Equal(writes, _w.Memory.Writes);
         Assert.Equal(SellerTeam, Q(MainooContract + 0x10));
     }
+
+    [Fact]
+    public void Same_contract_and_address_with_a_new_player_id_cannot_receive_a_reviewed_move()
+    {
+        var (service, clubs, mainoo) = Setup();
+        var buyer = clubs.Single(c => c.Id == 868);
+        var plan = service.Plan(mainoo, clubs, buyer, 1000);
+        Assert.True(_w.Memory.TryWrite(TestWorld.Mainoo + 0x294, BitConverter.GetBytes(777)));
+        int writes = _w.Memory.Writes;
+        Assert.Throws<StaleObjectException>(() => service.Apply(plan));
+        Assert.Throws<StaleObjectException>(() => service.Plan(mainoo, clubs, buyer, 1000));
+        Assert.Equal(writes, _w.Memory.Writes);
+        Assert.Equal(SellerTeam, Q(MainooContract + 0x10));
+    }
 }

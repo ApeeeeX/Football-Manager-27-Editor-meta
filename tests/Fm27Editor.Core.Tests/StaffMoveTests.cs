@@ -8,6 +8,33 @@ namespace Fm27Editor.Core.Tests;
 
 public class StaffMoveTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Department_reallocation_invalidates_preview_and_undo_even_if_old_buffer_survives(bool undo)
+    {
+        var service = new StaffMoveService(memory, profile, Module);
+        var plan = service.Plan(member, from, to);
+        if (undo) plan = service.Apply(plan);
+        const ulong replacement = 0x73000000;
+        int length = undo ? 16 : 8;
+        var original = memory.Read(ToCoaching, length);
+        original.CopyTo(memory.Map(replacement, 32), 0);
+        Assert.True(memory.TryWrite(To + 0x78, BitConverter.GetBytes(replacement)));
+        Assert.True(memory.TryWrite(To + 0x80, BitConverter.GetBytes(replacement + (ulong)length)));
+        Assert.True(memory.TryWrite(To + 0x88, BitConverter.GetBytes(replacement + 32)));
+        int before = memory.Writes;
+        Assert.Throws<StaleObjectException>(() =>
+        {
+            if (undo) service.Undo(plan);
+            else service.Apply(plan);
+        });
+        Assert.Equal(before, memory.Writes);
+        Assert.Equal(original, memory.Read(replacement, length));
+        Assert.Equal(original, memory.Read(ToCoaching, length));
+        Assert.Equal(undo ? ToTeam : FromTeam, Q(Contract + 0x10));
+    }
+
     [Fact]
     public void Every_partial_staff_move_failure_restores_all_fields()
     {
@@ -86,6 +113,262 @@ public class StaffMoveTests
     }
 
     ulong Q(ulong address) => BitConverter.ToUInt64(memory.Read(address, 8));
+
+    [Theory]
+    [InlineData("27.2.1+2536568-steam.json", false)]
+    [InlineData("27.2.1+2536568-gamepass.json", false)]
+    [InlineData("27.2.1+2536568-mac.json", true)]
+    public void Squad_manager_and_director_own_different_posts(string file, bool mac)
+    {
+        var p = Fm27Editor.Core.Offsets.OffsetProfile.LoadFile(Path.Combine(AppContext.BaseDirectory, "offsets", file));
+        var kind = p.Staff!.Kinds[0];
+        var coach = member with { Address = mac ? Staff : Person, Kind = kind, JobCode = 2, TeamAddress = FromTeam };
+        void Put(ulong at, ulong v) => Assert.True(memory.TryWrite(at, BitConverter.GetBytes(v)));
+        Put(Staff, Module + kind.StaffVtableRva);
+        if (!mac) Put(Person, Module + kind.PersonVtableRva);
+        else
+        {
+            Put(Staff + 0x170, Contract);
+            Put(Staff + 0x214, (ulong)coach.Id);
+            Put(Contract + 8, Staff + 0x208);
+        }
+        Put(Contract, Module + p.Contract!.ContractVtableRva);
+        foreach (ulong club in new[] { From, To }) Put(club, Module + p.Club!.ClubVtableRva);
+        const ulong reserve = 0x41000000, list = 0x55000000;
+        memory.Map(reserve, 0x800);
+        foreach (ulong t in new[] { FromTeam, ToTeam, reserve }) Put(t, Module + p.Team!.VtableRva);
+        Put(reserve + 0x30, To);
+        Put(reserve + 0x28, 12);
+        memory.Map(list, 16);
+        Put(list, ToTeam); Put(list + 8, reserve);
+        Put(To + 0x18, list); Put(To + 0x20, list + 16); Put(To + 0x28, list + 16);
+        var fault = new WriteFaultMemory(memory);
+        var service = new StaffMoveService(fault, p, Module);
+        var squads = service.Squads(to);
+        Assert.Equal(12, squads[1].Type);
+        var day = new DateOnly(2026, 12, 15);
+        var hire = service.PlanPosition(coach, from, to, squads[1], 16, day);
+        Put(reserve + 0x80, Other);
+        Assert.Throws<StaleObjectException>(() => service.Apply(hire));
+        Assert.Equal(0, fault.Calls);
+        Put(reserve + 0x80, 0);
+        for (int i = 1; i <= hire.Writes.Count; i++)
+        {
+            fault.Reset(i);
+            Assert.Throws<MemoryAccessException>(() => service.Apply(hire));
+            foreach (var w in hire.Writes) Assert.Equal(w.Expected, memory.Read(w.Address, w.Expected.Length));
+        }
+        fault.Reset(int.MaxValue);
+        var hired = service.Apply(hire);
+        Assert.Equal(Staff, Q(reserve + 0x80));
+        Assert.Equal(0UL, Q(ToTeam + 0x80));
+        Assert.Equal(Staff, Q(ToCoaching + 8));
+        Assert.Equal(reserve, Q(Contract + 0x10));
+        Assert.Equal(ToTeam, Q(Contract + 0x18));
+        var youth = coach with { JobCode = 16, TeamAddress = reserve };
+        var promote = service.PlanPosition(youth, to, to, squads[0], 10, day);
+        Put(To + 0x148, Other);
+        Assert.Throws<StaleObjectException>(() => service.Apply(promote));
+        Put(To + 0x148, 0);
+        var promoted = service.Apply(promote);
+        Assert.Equal(Staff, Q(To + 0x148));
+        Assert.Equal(0UL, Q(reserve + 0x80));
+        Assert.Equal(ToCoaching + 8, Q(To + 0x80));
+        Assert.Equal(10, memory.Read(Contract + 0x26, 1)[0]);
+        var director = coach with { JobCode = 10, TeamAddress = ToTeam };
+        var back = service.Apply(service.PlanPosition(director, to, from, service.Squads(from)[0], 2, day));
+        Assert.Equal(0UL, Q(To + 0x148));
+        Assert.Equal(Staff, Q(FromCoaching + 16));
+        service.Undo(back);
+        service.Undo(promoted);
+        service.Undo(hired);
+        Assert.Equal(Staff, Q(FromCoaching + 8));
+        Assert.Equal(2, memory.Read(Contract + 0x26, 1)[0]);
+
+        var buyer = to with { Teams = [new TeamEntry(ToTeam, To, 0, 0, 0, true)] };
+        var po = p.Proposals!;
+        const ulong root = 0x61000000;
+        TestWorld.Set64(memory.Map(Module + po.ListRootRva, 8), 0, root);
+        var manager = memory.Map(root, 0x2000);
+        if (po.ManagerVtable is { } vt) TestWorld.Set64(manager, 0, Module + vt);
+        Vector(manager, po.ListOffset, 0x62000000, [Other, 0], 2);
+        ulong next = 0x63000000;
+        ulong Allocate(int size) { next += 0x1000; memory.Map(next, size); return next; }
+        var job = coach.Address + (ulong)p.Staff.Job;
+        Put(job, 0);
+        var signing = new FreeStaffSigning(memory, p, Module);
+        var free = coach with { Club = null, TeamAddress = 0 };
+        signing.Apply(signing.PlanPosition(free, buyer, squads[0], 10, 1200, day, day.AddYears(2)), Allocate);
+        Assert.Equal(Staff, Q(To + 0x148));
+        Assert.Equal(ToTeam, Q(Q(job) + 0x10));
+        Assert.Equal(10, memory.Read(Q(job) + 0x26, 1)[0]);
+    }
+
+    [Theory]
+    [InlineData("27.2.1+2536568-steam.json", true)]
+    [InlineData("27.2.1+2536568-gamepass.json", false)]
+    public void Manager_appointment_requires_a_stable_vacancy_and_rolls_back_every_step(string file, bool coaching)
+    {
+        var current = Fm27Editor.Core.Offsets.OffsetProfile.LoadFile(Path.Combine(AppContext.BaseDirectory, "offsets", file));
+        void Put(ulong at, ulong value) => Assert.True(memory.TryWrite(at, BitConverter.GetBytes(value)));
+        var kind = current.Staff!.Kinds[0];
+        Put(Staff, Module + kind.StaffVtableRva);
+        Put(Person, Module + kind.PersonVtableRva);
+        Put(Contract, Module + current.Contract!.ContractVtableRva);
+        foreach (var c in new[] { From, To }) Put(c, Module + current.Club!.ClubVtableRva);
+        foreach (var t in new[] { FromTeam, ToTeam }) Put(t, Module + current.Team!.VtableRva);
+        Put(FromTeam + 0x80, Staff);
+        if (!coaching) Put(FromCoaching + 8, Other + 16);
+        Assert.True(memory.TryWrite(Contract + 0x26, [16]));
+        var manager = member with { Kind = kind, JobCode = 16 };
+        var fault = new WriteFaultMemory(memory);
+        var service = new StaffMoveService(fault, current, Module);
+        var plan = service.Plan(manager, from, to);
+        Put(ToTeam + 0x80, Other);
+        Assert.Throws<InvalidOperationException>(() => service.Plan(manager, from, to));
+        Assert.Throws<StaleObjectException>(() => service.Apply(plan));
+        Assert.Equal(0, fault.Calls);
+        Put(ToTeam + 0x80, 0);
+        Put(From + 0x148, Staff);
+        Assert.Throws<InvalidOperationException>(() => service.Plan(manager, from, to));
+        Put(From + 0x148, 0);
+        for (int i = 1; i <= plan.Writes.Count; i++)
+        {
+            fault.Reset(i);
+            Assert.Throws<MemoryAccessException>(() => service.Apply(plan));
+            foreach (var w in plan.Writes) Assert.Equal(w.Expected, memory.Read(w.Address, w.Expected.Length));
+        }
+        fault.Reset(int.MaxValue);
+        var applied = service.Apply(plan);
+        Assert.Equal(0UL, Q(FromTeam + 0x80));
+        Assert.Equal(Staff, Q(ToTeam + 0x80));
+        Assert.Equal(ToTeam, Q(Contract + 0x10));
+        Assert.Equal(ToTeam, Q(Contract + 0x18));
+        Assert.Equal(coaching ? Staff : 0UL, Q(ToCoaching + 8));
+        service.Undo(applied);
+        foreach (var w in plan.Writes) Assert.Equal(w.Expected, memory.Read(w.Address, w.Expected.Length));
+    }
+
+    [Theory]
+    [InlineData("27.2.1+2536568-steam.json", true)]
+    [InlineData("27.2.1+2536568-gamepass.json", false)]
+    public void Swap_requires_both_managers_and_is_atomic(string file, bool bothCoach)
+    {
+        var (current, first, other) = SetupManagers(file, bothCoach);
+        const ulong second = Staff + 0x10000, contract2 = Contract + 0x10000;
+        void Put(ulong at, ulong value) => Assert.True(memory.TryWrite(at, BitConverter.GetBytes(value)));
+        VerifySwap(current, first, other, bothCoach, second, contract2, Put);
+    }
+
+    [Theory]
+    [InlineData("27.2.1+2536568-gamepass.json", false)]
+    [InlineData("27.2.1+2536568-gamepass.json", true)]
+    [InlineData("27.2.1+2536568-steam.json", true)]
+    public void Dismissal_vacates_the_old_post_and_can_sign_a_fresh_contract(string file, bool sign)
+    {
+        var (current, first, other) = SetupManagers(file, true);
+        var buyer = to with { Teams = [new TeamEntry(ToTeam, To, 0, 0, 0, true)] };
+        var po = current.Proposals!;
+        const ulong root = 0x61000000, list = 0x62000000;
+        TestWorld.Set64(memory.Map(Module + po.ListRootRva, 8), 0, root);
+        var manager = memory.Map(root, 0x2000);
+        if (po.ManagerVtable is { } vt) TestWorld.Set64(manager, 0, Module + vt);
+        Vector(manager, po.ListOffset, list, [Other, 0], 2);
+        var today = new DateOnly(2026, 12, 15);
+        var fault = new WriteFaultMemory(memory);
+        var service = new StaffMoveService(fault, current, Module);
+        var plan = service.PlanAppointment(first, from, buyer, other, today, 275106, sign ? new DateOnly(2029, 6, 30) : null);
+        ulong next = 0x63000000;
+        ulong Allocate(int size) { next += 0x1000; memory.Map(next, size); return next; }
+        var applied = service.Apply(plan, Allocate);
+        Assert.True(applied.DismissIncumbent);
+        Assert.Equal(0UL, Q(FromTeam + 0x80));
+        Assert.Equal(Staff, Q(ToTeam + 0x80));
+        Assert.Equal(0UL, Q(other.Address + 0xA8));
+        Assert.Equal(ToCoaching, Q(To + 0x80));
+        Assert.Equal(FromCoaching + 16, Q(From + 0x80));
+        var job = Q(Person + 0xA8);
+        Assert.Equal(ToTeam, Q(job + 0x10));
+        if (sign)
+        {
+            Assert.NotEqual(Contract, job);
+            Assert.Equal(FromTeam, Q(Contract + 0x10));
+            Assert.Equal(FromTeam, Q(Q(list + 8) + 0x50));
+            Assert.Equal(From, Q(Person + 0x108));
+            Assert.Equal(To, Q(other.Address + 0x108));
+            Assert.Equal("5D7FEA07B500ED075D7FEA07", Convert.ToHexString(memory.Read(job + 0x44, 12)));
+        }
+        service.Undo(applied);
+        foreach (var w in applied.Writes) Assert.Equal(w.Expected, memory.Read(w.Address, w.Expected.Length));
+        for (int i = 1; i <= applied.Writes.Count; i++)
+        {
+            fault.Reset(i);
+            Assert.Throws<MemoryAccessException>(() => service.Apply(plan, Allocate));
+            foreach (var w in plan.Writes) Assert.Equal(w.Expected, memory.Read(w.Address, w.Expected.Length));
+            Assert.Equal(0UL, Q(list + 8));
+            Assert.Equal(Contract, Q(Person + 0xA8));
+        }
+    }
+
+    (Fm27Editor.Core.Offsets.OffsetProfile, StaffRecord, StaffRecord) SetupManagers(string file, bool bothCoach)
+    {
+        var current = Fm27Editor.Core.Offsets.OffsetProfile.LoadFile(Path.Combine(AppContext.BaseDirectory, "offsets", file));
+        var kind = current.Staff!.Kinds[0];
+        const ulong second = Staff + 0x10000, contract2 = Contract + 0x10000;
+        void Put(ulong at, ulong value) => Assert.True(memory.TryWrite(at, BitConverter.GetBytes(value)));
+        memory.Map(second, 0x240);
+        memory.Map(contract2, 0x60);
+        StaffRecord Manager(ulong address, ulong contract, ulong team, int id)
+        {
+            Put(address, Module + kind.StaffVtableRva);
+            Put(address + 0x100, Module + kind.PersonVtableRva);
+            Put(address + 0x10C, (ulong)id);
+            Put(address + 0x1A8, contract);
+            Put(contract, Module + current.Contract!.ContractVtableRva);
+            Put(contract + 8, address + 0x100);
+            Put(contract + 0x10, team);
+            Put(contract + 0x18, team);
+            Assert.True(memory.TryWrite(contract + 0x26, [16]));
+            Put(team, Module + current.Team!.VtableRva);
+            Put(team + 0x80, address);
+            return member with { Address = address + 0x100, StaffAddress = address, Id = id, Kind = kind, JobCode = 16 };
+        }
+        Put(From, Module + current.Club!.ClubVtableRva);
+        Put(To, Module + current.Club!.ClubVtableRva);
+        var first = Manager(Staff, Contract, FromTeam, 4293);
+        var other = Manager(second, contract2, ToTeam, 4294);
+        if (bothCoach) Put(ToCoaching, second);
+        return (current, first, other);
+    }
+
+    void VerifySwap(Fm27Editor.Core.Offsets.OffsetProfile current, StaffRecord first, StaffRecord other,
+        bool bothCoach, ulong second, ulong contract2, Action<ulong, ulong> Put)
+    {
+        var fault = new WriteFaultMemory(memory);
+        var service = new StaffMoveService(fault, current, Module);
+        var plan = service.PlanSwap(first, from, other, to, new DateOnly(2026, 12, 15));
+        Put(second + 0x10C, 9000);
+        Assert.Throws<StaleObjectException>(() => service.Apply(plan));
+        Assert.Equal(0, fault.Calls);
+        Put(second + 0x10C, 4294);
+        for (int i = 1; i <= plan.Writes.Count; i++)
+        {
+            fault.Reset(i);
+            Assert.Throws<MemoryAccessException>(() => service.Apply(plan));
+            foreach (var w in plan.Writes) Assert.Equal(w.Expected, memory.Read(w.Address, w.Expected.Length));
+        }
+        fault.Reset(int.MaxValue);
+        service.Apply(plan);
+        Assert.Equal(second, Q(FromTeam + 0x80));
+        Assert.Equal(Staff, Q(ToTeam + 0x80));
+        Assert.Equal(FromTeam, Q(contract2 + 0x10));
+        Assert.Equal(ToTeam, Q(Contract + 0x18));
+        Assert.Equal(Staff, Q(ToCoaching + (bothCoach ? 0UL : 8UL)));
+        Assert.Equal(bothCoach ? second : Other + 8, Q(FromCoaching + 8));
+        Assert.Equal("5D7FEA07", Convert.ToHexString(memory.Read(Person + 0x11C, 4)));
+        service.Undo(plan);
+        foreach (var w in plan.Writes) Assert.Equal(w.Expected, memory.Read(w.Address, w.Expected.Length));
+    }
 
     [Fact]
     public void Move_and_undo_preserve_real_contract_and_change_both_teams_and_department()
@@ -236,6 +519,47 @@ public class StaffMoveTests
         service.Undo(moved);
         Assert.Equal(new byte[24], memory.Read(To + 0x78, 24));
         Assert.Equal(FromTeam, Q(Contract + 0x10));
+    }
+
+    [Theory]
+    [InlineData("27.2.1+2536568-gamepass.json", true)]
+    [InlineData("27.2.1+2536568-steam.json", false)]
+    public void Signing_free_staff_appends_without_replacing_an_existing_offer(string file, bool full)
+    {
+        var p = Fm27Editor.Core.Offsets.OffsetProfile.LoadFile(Path.Combine(AppContext.BaseDirectory, "offsets", file));
+        var kind = p.Staff!.Kinds[0];
+        var person = Staff + (ulong)kind.PersonVectorPersonDelta;
+        var free = member with { Address = person, Kind = kind };
+        void Put(ulong address, ulong value) => Assert.True(memory.TryWrite(address, BitConverter.GetBytes(value)));
+        Put(Staff, Module + kind.StaffVtableRva);
+        Put(person, Module + kind.PersonVtableRva);
+        Assert.True(memory.TryWrite(person + (ulong)p.Staff.Id, BitConverter.GetBytes(member.Id)));
+        Put(person + (ulong)p.Staff.Job, 0);
+        Put(To, Module + p.Club!.ClubVtableRva);
+        Put(ToTeam, Module + p.Team!.VtableRva);
+        var buyer = to with { Teams = [new TeamEntry(ToTeam, To, 0, 0, 0, true)] };
+        const ulong root = 0x61000000, list = 0x62000000;
+        var po = p.Proposals!;
+        TestWorld.Set64(memory.Map(Module + po.ListRootRva, 8), 0, root);
+        var manager = memory.Map(root, 0x2000);
+        if (po.ManagerVtable is { } vt) TestWorld.Set64(manager, 0, Module + vt);
+        Vector(manager, po.ListOffset, list, [Other, Other + 8], full ? 2 : 3);
+        var service = new FreeStaffSigning(memory, p, Module);
+        var today = new DateOnly(2026, 12, 15);
+        var plan = service.Plan(free, buyer, 2, 1000, today, today.AddYears(2));
+        Assert.Equal(2, plan.OfferId);
+        Put(list, Other + 16);
+        Assert.Throws<StaleObjectException>(() => service.Apply(plan, _ => throw new Exception("Unexpected allocation")));
+        Put(list, Other);
+        ulong next = 0x63000000;
+        service.Apply(plan, size => { next += 0x1000; memory.Map(next, size); return next; });
+        ulong header = root + (ulong)po.ListOffset;
+        ulong data = Q(header);
+        Assert.Equal(data + 24, Q(header + 8));
+        Assert.Equal(Other, Q(data));
+        Assert.Equal(Other + 8, Q(data + 8));
+        Assert.NotEqual(0UL, Q(data + 16));
+        Assert.Equal(ToTeam, Q(Q(person + (ulong)p.Staff.Job) + 0x10));
     }
 
     [Fact]

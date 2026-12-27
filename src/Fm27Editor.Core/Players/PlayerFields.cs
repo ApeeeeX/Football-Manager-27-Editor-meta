@@ -80,6 +80,12 @@ public sealed class PlayerFieldAccess(IProcessMemory memory, OffsetProfile profi
 
     public void Set(PlayerRecord player, PlayerField field, long expected, long value)
     {
+        if (memory is not MemoryWriteBatch)
+        {
+            using var label = History.ChangeContext.Describe(History.PlayerChangeLabels.Words(field.ToString()));
+            new PlayerWriter(memory, profile, moduleBase).ApplyPage(player, page => page.Set(field, expected, value), () => { });
+            return;
+        }
         using var _ = Fm27Editor.Core.History.ChangeContext.Describe(Fm27Editor.Core.History.PlayerChangeLabels.Words(field.ToString()));
         var o = Map.TryGetValue(field, out var x) ? x : throw new InvalidOperationException($"{field} is not mapped in this profile");
         if (!IsPlayer(player)) throw new StaleObjectException($"0x{player.Address:X} is no longer a player object");

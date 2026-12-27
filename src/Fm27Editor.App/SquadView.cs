@@ -90,7 +90,7 @@ public sealed partial class MainWindow
         Func<IReadOnlyList<PlayerRecord>>? youthPlayers = selectedSquadTeamIndex == 0 && orderedTeams.Count > 1
             ? () => orderedTeams.Skip(1).SelectMany(t => SquadAdapter.ReadSquad(session, t.Address, allLoadedPlayers)).DistinctBy(p => p.Address).ToList()
             : null;
-        var layoutGrid = BuildSquadGridAndActions(getSquad, isNation: false, out refreshSquad, youthPlayers, club.Address);
+        var layoutGrid = BuildSquadGridAndActions(getSquad, isNation: false, out refreshSquad, youthPlayers, club.Address, curTeam.SquadCount);
         clubEditorPanel.Children.Add(new Border { Margin = new Thickness(8, 0, 0, 0), Child = layoutGrid });
         return true;
     }
@@ -166,7 +166,7 @@ public sealed partial class MainWindow
         bool isNation,
         out Action refreshSquad,
         Func<IReadOnlyList<PlayerRecord>>? youthPlayers = null,
-        ulong? squadClub = null)
+        ulong? squadClub = null, int? listedCount = null)
     {
         var session = backend.Session;
         var data = backend.Data;
@@ -329,10 +329,14 @@ public sealed partial class MainWindow
 
         // Reading a squad is one memory read per player per field, so it runs in the background and only the
         // newest load is shown; the grid stays empty (and the window responsive) until its rows arrive.
+        var notice = new TextBlock { IsVisible = false, TextWrapping = TextWrapping.Wrap,
+            Foreground = UiKit.TextSecondary, Margin = new Thickness(0, 0, 0, 6) };
+        Control actionsCard = null!;
         int squadLoadVersion = 0;
         async void LoadSquadRows(bool keepSelection)
         {
             int version = ++squadLoadVersion;
+            actionsCard.IsEnabled = false;
             var prevSelected = keepSelection
                 ? squadGrid.SelectedItems.OfType<SquadPlayerRow>().Select(r => r.Player.Address).ToHashSet()
                 : new HashSet<ulong>();
@@ -346,14 +350,18 @@ public sealed partial class MainWindow
                 if (version != squadLoadVersion || !CurrentSave()) return;
                 currentSquadPlayers = loaded.Players;
                 SetRows(loaded.Rows, prevSelected);
+                actionsCard.IsEnabled = true;
+                notice.IsVisible = listedCount.HasValue && listedCount != loaded.Players.Length;
+                if (notice.IsVisible)
+                    notice.Text = Loc.T($"FM lists {listedCount} squad slots. Squad actions use the {loaded.Players.Length} players shown below.",
+                        $"FM liệt kê {listedCount} vị trí trong đội. Thao tác đội hình chỉ áp dụng cho {loaded.Players.Length} cầu thủ hiển thị bên dưới.");
             }
             catch (Exception ex) { if (version == squadLoadVersion && CurrentSave()) status.Text = UserMessage.For(ex); }
         }
         void RefreshSquadLocal() => LoadSquadRows(keepSelection: true);
         refreshSquad = RefreshSquadLocal;
-        LoadSquadRows(keepSelection: false);
 
-        var actionsCard = CreatePlayerActionsPanel(
+        actionsCard = CreatePlayerActionsPanel(
             player: null,
             isSquadMode: true,
             getSquadPlayers: () => currentSquadPlayers,
@@ -370,7 +378,9 @@ public sealed partial class MainWindow
             updateSelection?.Invoke();
         };
 
-        return ToolGrid.WithTools(squadGrid, actionsCard);
+        LoadSquadRows(keepSelection: false);
+        DockPanel.SetDock(notice, Dock.Top);
+        return new DockPanel { Children = { notice, ToolGrid.WithTools(squadGrid, actionsCard) } };
     }
 
     async void OpenPlayerFromSquad(PlayerRecord player)

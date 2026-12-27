@@ -138,8 +138,7 @@ public static class ClubSectionLayout
 }
 
 /// <summary>
-/// Stages edits for a club (and its teams) against an initial snapshot, then writes each changed field
-/// through <see cref="IEditService.Execute"/> and <see cref="ClubFieldAccess.Set"/>.
+/// Stages club and team fields together. A failed page keeps all pending changes.
 /// </summary>
 public sealed class ClubDraft(ulong clubAddress)
 {
@@ -226,23 +225,23 @@ public sealed class ClubDraft(ulong clubAddress)
         else invalidInputs.Remove(target);
     }
 
-    public int Save(IEditService edits, ClubFieldAccess access, Action<ClubFieldTarget>? onApplied = null)
+    public int Save(IEditService edits, ClubFieldAccess access, Action<ClubFieldTarget>? onApplied = null, int? clubId = null)
     {
         ArgumentNullException.ThrowIfNull(edits);
         ArgumentNullException.ThrowIfNull(access);
         if (invalidInputs.Count > 0)
             throw new FormatException(Loc.S("Fix invalid values before saving"));
 
-        int saved = 0;
-        foreach (var (target, newValue) in changes.ToArray())
+        if (changes.Count == 0) return 0;
+        var pending = changes.Select(c => (c.Key.Root, c.Key.Field, Expected: snapshots[c.Key], Value: c.Value)).ToArray();
+        edits.Execute(() =>
         {
-            long expected = snapshots[target];
-            edits.Execute(() => { access.Set(target.Root, target.Field, expected, newValue); onApplied?.Invoke(target); });
-            snapshots[target] = newValue;
-            changes.Remove(target);
-            saved++;
-        }
-        return saved;
+            access.ApplyBatch(ClubAddress, clubId, pending);
+            foreach (var (target, newValue) in changes) snapshots[target] = newValue;
+            changes.Clear();
+            foreach (var item in pending) onApplied?.Invoke(new ClubFieldTarget(item.Root, item.Field));
+        });
+        return pending.Length;
     }
 
     public void Rebase(

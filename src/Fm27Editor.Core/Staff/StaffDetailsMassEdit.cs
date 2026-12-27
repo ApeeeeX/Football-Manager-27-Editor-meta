@@ -3,7 +3,11 @@ using Fm27Editor.Core.Players;
 namespace Fm27Editor.Core.Staff;
 
 /// <summary>One planned staff edit: what it shows in the review and how to write it on a freshly read record.</summary>
-public sealed record StaffDetailChange(StaffRecord Staff, string Field, int Before, int After, Func<StaffRecord, int> Read, Action<StaffRecord> Write);
+public sealed record StaffDetailChange(StaffRecord Staff, string Field, int Before, int After, Func<StaffRecord, int> Read, Action<StaffRecord> Write)
+{
+    public DateOnly? AgeDate { get; init; }
+    public DateOnly? BirthDate { get; init; }
+}
 
 /// <summary>
 /// Mass edits of the coach General page that are not plain numbers on the staff part: caps, goals, age, licence,
@@ -48,17 +52,41 @@ public static class StaffDetailsMassEdit
     /// <summary>Age on <paramref name="today"/>; the birthday keeps its day and month and moves by whole years.</summary>
     public static IReadOnlyList<StaffDetailChange> Age(IEnumerable<StaffRecord> staff, MassEditMode mode, int value, DateOnly today, StaffWriter writer) =>
         Plan(staff, "Age", s => s.DateOfBirth is { } d ? AgeOn(d, today) : null, (_, b) => Next(mode, b, value, 14, 100), 14, 100,
-            (person, age) => r => writer.SetDateOfBirth(r, Born(person.DateOfBirth!.Value, age, today)));
+            (person, age) =>
+            {
+                var date = BornForAge(person.DateOfBirth!.Value, age, today);
+                return current =>
+                {
+                    if (current.DateOfBirth != person.DateOfBirth) throw new StaleObjectException("Birth date changed since review");
+                    writer.ApplyPage(current, (staged, _) => staged.SetDateOfBirth(current, date), fresh =>
+                    {
+                        if (fresh.DateOfBirth != date || AgeOn(date, today) != age)
+                            throw new StaleObjectException("Age did not match review after writing");
+                    });
+                };
+            }).Select(change => change with
+            {
+                AgeDate = today, BirthDate = BornForAge(change.Staff.DateOfBirth!.Value, change.After, today)
+            }).ToArray();
 
     public static int AgeOn(DateOnly born, DateOnly today) => today.Year - born.Year - (today < born.AddYears(today.Year - born.Year) ? 1 : 0);
 
     /// <summary>The birth date that gives <paramref name="age"/> on <paramref name="today"/>, keeping the day and month.</summary>
-    public static DateOnly BornForAge(DateOnly born, int age, DateOnly today) => Born(born, age, today);
-
-    static DateOnly Born(DateOnly born, int age, DateOnly today)
+    public static DateOnly BornForAge(DateOnly born, int age, DateOnly today)
     {
-        var shifted = born.AddYears(age - AgeOn(born, today));
-        return AgeOn(shifted, today) == age ? shifted : shifted.AddYears(age - AgeOn(shifted, today));
+        if (age is < 14 or > 100) throw new ArgumentOutOfRangeException(nameof(age));
+        // Try both possible birth years before falling back to Feb 28 for a leap birthday.
+        var year = today.Year - age;
+        for (int offset = 0; offset <= 1; offset++)
+        {
+            if (born.Day > DateTime.DaysInMonth(year - offset, born.Month)) continue;
+            var candidate = new DateOnly(year - offset, born.Month, born.Day);
+            if (AgeOn(candidate, today) == age) return candidate;
+        }
+        var fallback = new DateOnly(year, 2, 28);
+        if (fallback > today.AddYears(-age)) fallback = fallback.AddYears(-1);
+        if (AgeOn(fallback, today) != age) throw new InvalidOperationException("Cannot represent the requested age");
+        return fallback;
     }
 
     /// <summary>
@@ -92,10 +120,16 @@ public static class StaffDetailsMassEdit
     /// <summary>Re-reads the staff member, checks the planned "before", then writes.</summary>
     public static void Apply(StaffDetailChange change, StaffRepository repository)
     {
-        var current = repository.Reload(change.Staff.Address);
+        var current = repository.ReloadSame(change.Staff);
         if (current is null || current.Id != change.Staff.Id || change.Read(current) != change.Before)
             throw new StaleObjectException("Staff member or field changed since the batch was prepared");
         change.Write(current);
+        if (change.BirthDate is { } expected)
+        {
+            var fresh = repository.ReloadSame(change.Staff);
+            if (fresh is null || fresh.Id != change.Staff.Id || fresh.DateOfBirth != expected || change.Read(fresh) != change.After)
+                throw new StaleObjectException("Age did not match review after writing");
+        }
     }
 
     public static string RoleLabel(StaffRole role) => role switch

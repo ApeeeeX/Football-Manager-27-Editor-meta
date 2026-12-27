@@ -171,6 +171,13 @@
     }
   },
   "staff": {
+    "clubFootballDirector": "0x148",
+    "squadType": "0x28",
+    "previousTeam": "0x60",
+    "previousClub": "0x108",
+    "managerRecord": "0x50",
+    "tenureStart": "0x68",
+    "tenureTeam": "0x70",
     "personDetails": {
       "personVtable": "0x4F49EA8"
     },

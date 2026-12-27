@@ -35,18 +35,25 @@ public static class StaffMassEdit
 
     static void Write(StaffMassChange change, StaffRepository repository, StaffWriter writer, int expected, int value, Action? onWritten)
     {
-        var current = repository.Reload(change.Staff.Address);
+        var current = repository.ReloadSame(change.Staff);
         if (current is null || current.Id != change.Staff.Id || current.StaffAddress != change.Staff.StaffAddress || Read(current, change.Field) != expected)
             throw new StaleObjectException("Staff member or field changed since the batch was prepared");
-        switch (change.Field)
+        writer.ApplyPage(current, (staged, _) =>
         {
-            case StaffMassField.CurrentAbility: writer.SetAbility(current, value, current.PotentialAbility); break;
-            case StaffMassField.PotentialAbility: writer.SetAbility(current, current.CurrentAbility, value); break;
-            case StaffMassField.HomeReputation: writer.SetReputation(current, value, current.CurrentReputation, current.WorldReputation); break;
-            case StaffMassField.CurrentReputation: writer.SetReputation(current, current.HomeReputation, value, current.WorldReputation); break;
-            case StaffMassField.WorldReputation: writer.SetReputation(current, current.HomeReputation, current.CurrentReputation, value); break;
-            default: throw new ArgumentException("Invalid mass edit field");
-        }
+            switch (change.Field)
+            {
+                case StaffMassField.CurrentAbility: staged.SetAbility(current, value, current.PotentialAbility); break;
+                case StaffMassField.PotentialAbility: staged.SetAbility(current, current.CurrentAbility, value); break;
+                case StaffMassField.HomeReputation: staged.SetReputation(current, value, current.CurrentReputation, current.WorldReputation); break;
+                case StaffMassField.CurrentReputation: staged.SetReputation(current, current.HomeReputation, value, current.WorldReputation); break;
+                case StaffMassField.WorldReputation: staged.SetReputation(current, current.HomeReputation, current.CurrentReputation, value); break;
+                default: throw new ArgumentException("Invalid mass edit field");
+            }
+        }, fresh =>
+        {
+            if (Read(fresh, change.Field) != value)
+                throw new StaleObjectException($"Staff field verification failed: {change.Field}");
+        });
         onWritten?.Invoke();
     }
 

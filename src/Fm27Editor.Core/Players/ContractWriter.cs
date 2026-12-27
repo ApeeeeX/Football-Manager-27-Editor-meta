@@ -105,12 +105,35 @@ public sealed class ContractWriter(IProcessMemory memory, OffsetProfile profile,
             .Select(i => new ContractTerm(i, BitConverter.ToInt32(raw, i * 8), BitConverter.ToInt16(raw, i * 8 + 4), BitConverter.ToInt16(raw, i * 8 + 6))).ToList();
     }
 
+    internal Action<IProcessMemory> CurrentGuard(PlayerRecord player)
+    {
+        var identity = new PlayerWriter(memory, profile, moduleBase).UndoGuard(player);
+        ulong slot = PlayerFieldAddress(player, C.PlayerContract);
+        ulong contract = player.Contract?.Address ?? throw new StaleObjectException("The player has no contract");
+        ulong vtable = moduleBase + C.ContractVtableRva;
+        return source =>
+        {
+            identity(source);
+            if (source.ReadUInt64(slot) != contract || source.ReadUInt64(contract) != vtable)
+                throw new StaleObjectException("The player's contract changed since it was read");
+        };
+    }
+
+    void ApplyFields(PlayerRecord player, Action<ContractWriter> prepare)
+    {
+        Action<IProcessMemory> validate = futureContract == 0 ? CurrentGuard(player)
+            : source => new ContractWriter(source, profile, moduleBase, futureContract).Require(player);
+        MemoryWriteBatch.RunGuarded(memory, validate, staged =>
+            prepare(new ContractWriter(staged, profile, moduleBase, futureContract)));
+    }
+
     // Overloads on PlayerRecord: the snapshot comes from the player read (wage, expiry) or a fresh read.
     public void SetWage(PlayerRecord player, int weekly)
     {
         RequireRange(weekly, 0, 10_000_000, "Wage");
         var contract = Require(player);
-        Write(contract.Address + (ulong)C.Wage, BitConverter.GetBytes(contract.Wage), BitConverter.GetBytes(weekly));
+        using var scope = History.ChangeContext.Describe("Wage");
+        ApplyFields(player, staged => staged.Write(contract.Address + (ulong)C.Wage, BitConverter.GetBytes(contract.Wage), BitConverter.GetBytes(weekly)));
     }
 
     public void SetExpiry(PlayerRecord player, DateOnly date)
@@ -253,8 +276,11 @@ public sealed class ContractWriter(IProcessMemory memory, OffsetProfile profile,
     public void SetFuturePlayingTime(PlayerRecord player, ContractDetails s, PlayingTime value, int year)
     {
         RequireRange(year, 1900, 2300, "Year");
-        Write(At(player, s, C.FuturePlayingTime), [(byte)Need(s.FuturePlayingTime, "future playing time")], [(byte)value]);
-        Write(At(player, s, C.FuturePlayingTimeYear), BitConverter.GetBytes((short)Need(s.FuturePlayingTimeYear, "future year")), BitConverter.GetBytes((short)year));
+        ApplyFields(player, staged =>
+        {
+            staged.Write(staged.At(player, s, C.FuturePlayingTime), [(byte)Need(s.FuturePlayingTime, "future playing time")], [(byte)value]);
+            staged.Write(staged.At(player, s, C.FuturePlayingTimeYear), BitConverter.GetBytes((short)Need(s.FuturePlayingTimeYear, "future year")), BitConverter.GetBytes((short)year));
+        });
     }
 
     public void SetHappiness(PlayerRecord player, ContractDetails s, int value)

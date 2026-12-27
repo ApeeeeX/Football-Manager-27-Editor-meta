@@ -385,4 +385,24 @@ public class ContractWriterTests
         Assert.Throws<StaleObjectException>(() => Writer().SetWage(p, 55555));
         Assert.Equal(BitConverter.GetBytes(41000), _w.Bytes(Contract + 0x20, 4));
     }
+
+    [Fact]
+    public void Stale_future_year_cannot_leave_a_changed_playing_time()
+    {
+        var player = Player();
+        var details = Writer().Read(player)!;
+        Assert.True(_w.Memory.TryWrite(Contract + 0xBC, BitConverter.GetBytes((short)2035)));
+        int writes = _w.Memory.Writes;
+        Assert.Throws<StaleObjectException>(() => Writer().SetFuturePlayingTime(player, details, PlayingTime.SquadPlayer, 2029));
+        Assert.Equal(writes, _w.Memory.Writes);
+        Assert.Equal(0, _w.Bytes(Contract + 0xB8, 1)[0]);
+    }
+
+    [Fact]
+    public void Partial_wage_write_is_recovered_before_reporting_failure()
+    {
+        var fault = new WriteFaultMemory(_w.Memory) { Failure = 1 };
+        Assert.Throws<MemoryAccessException>(() => new ContractWriter(fault, _w.Profile, TestWorld.ModuleBase).SetWage(Player(), 123456));
+        Assert.Equal(40130, BitConverter.ToInt32(_w.Bytes(Contract + 0x20, 4)));
+    }
 }

@@ -9,6 +9,27 @@ public sealed class BugReportTests : IDisposable
 
     public void Dispose() { try { Directory.Delete(_dir, true); } catch (IOException) { } }
 
+    [Fact]
+    public void Report_keeps_recent_errors_and_operation_context_when_write_log_fills()
+    {
+        using var log = new FlightRecorder(_dir, "test", At(1));
+        log.Write(123, [4], [4], 0, 0, "unchanged");
+        log.Log("write", new string('x', (int)FlightRecorder.MaxBytesPerSession));
+        log.Log("mass", "review=4 Player Age set 19");
+        log.Log("error", @"Invalid date | C:\Users\PrivateName\Documents\record.txt");
+        log.Log("error", "Invalid date | retry");
+        var zipPath = BugReport.Create(log, _dir, "", "test", [], [], At(2));
+        using var zip = ZipFile.OpenRead(zipPath);
+        using var reader = new StreamReader(zip.GetEntry("timeline.txt")!.Open());
+        var timeline = reader.ReadToEnd();
+        Assert.Contains("review=4 Player Age set 19", timeline);
+        Assert.Contains("2x Invalid date", timeline);
+        Assert.Contains("identical=1", timeline);
+        Assert.DoesNotContain("PrivateName", timeline);
+        Assert.Contains(zip.Entries, e => e.FullName.EndsWith(".recent"));
+        Assert.NotEqual(zipPath, BugReport.Create(log, _dir, "", "test", [], [], At(2)));
+    }
+
     static string ReadShared(string path)
     {
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);

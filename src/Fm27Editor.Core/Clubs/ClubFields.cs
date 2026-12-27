@@ -77,13 +77,64 @@ public sealed class ClubFieldAccess(IProcessMemory memory, OffsetProfile profile
         return memory.TryRead(at, b) ? Decode(b, o) : null;
     }
 
+    /// <summary>Stage the page, including fields that belong to different teams. Verify the same
+    /// roots, final addresses and decoded values before the caller consumes its draft.</summary>
+    public void ApplyBatch(ulong club, int? clubId,
+        IReadOnlyList<(ulong Root, ClubField Field, long Expected, long Value)> changes,
+        Action<IProcessMemory>? validate = null)
+    {
+        if (changes.Count == 0) return;
+        var batch = new MemoryWriteBatch(memory, coalesceAdjacentWrites: false);
+        var staged = new ClubFieldAccess(batch, profile, moduleBase);
+        var destinations = new ulong[changes.Count];
+        void ValidateOwners(IProcessMemory source)
+        {
+            validate?.Invoke(source);
+            if (clubId is not > 0) return;
+            var access = new ClubFieldAccess(source, profile, moduleBase);
+            if (!access.RootOk(club, ClubFieldRoot.Club) ||
+                (profile.Club?.Id is { } offset && BitConverter.ToInt32(source.Read(club + (ulong)offset, 4)) != clubId))
+                throw new StaleObjectException("Club changed since review");
+            foreach (var change in changes)
+            {
+                if (access.Root(change.Field) == ClubFieldRoot.Club ? change.Root != club :
+                    profile.Team?.Club is { } member && source.ReadUInt64(change.Root + (ulong)member) != club)
+                    throw new StaleObjectException("Team or club changed since review");
+            }
+        }
+
+        ValidateOwners(batch);
+        for (int i = 0; i < changes.Count; i++)
+        {
+            var (root, field, expected, value) = changes[i];
+            destinations[i] = staged.AddressOf(root, field) ?? throw new StaleObjectException($"{field} is unavailable");
+            staged.Set(root, field, expected, value);
+        }
+        void RequireSameTargets(IProcessMemory source)
+        {
+            ValidateOwners(source);
+            var access = new ClubFieldAccess(source, profile, moduleBase);
+            for (int i = 0; i < changes.Count; i++)
+                if (access.AddressOf(changes[i].Root, changes[i].Field) != destinations[i])
+                    throw new StaleObjectException("Club field location changed");
+        }
+        using var scope = History.ChangeContext.GuardUndo(RequireSameTargets);
+        batch.Commit(() =>
+        {
+            RequireSameTargets(memory);
+            foreach (var (root, field, _, value) in changes)
+                if (Read(root, field) != value)
+                    throw new StaleObjectException($"Club field verification failed: {field}");
+        }, () => RequireSameTargets(memory));
+    }
+
     public void Set(ulong root, ClubField field, long expected, long value)
     {
         var o = Map.TryGetValue(field, out var x) ? x : throw new InvalidOperationException($"{field} is not mapped in this profile");
         if (!RootOk(root, o.Root)) throw new StaleObjectException($"0x{root:X} is no longer a {o.Root.ToString().ToLowerInvariant()} object");
-        var bytes = Encode(value, o);
         ulong at = Resolve(root, o) ?? throw new StaleObjectException($"{field}: this club does not store it, or pointer path {o.PathText} is broken");
-        var current = memory.Read(at, bytes.Length);
+        var current = memory.Read(at, Size(o.Type));
+        var bytes = Encode(value, o, current);
         if (Decode(current, o) != expected) throw new StaleObjectException($"{field} changed since it was read");
         if (!memory.TryWrite(at, bytes) || !memory.Read(at, bytes.Length).AsSpan().SequenceEqual(bytes))
             throw new MemoryAccessException($"Write of {field} at 0x{at:X} failed");
@@ -153,7 +204,7 @@ public sealed class ClubFieldAccess(IProcessMemory memory, OffsetProfile profile
     internal static byte[] Encode(long value, ClubFieldOffset o)
     {
         if (o.Mask != 0) throw new InvalidOperationException("A masked field needs the current byte to encode");
-        long raw = o.Type is ClubFieldType.Date or ClubFieldType.Colour or ClubFieldType.Bool ? value : value * o.Scale;
+        long raw = o.Type is ClubFieldType.Date or ClubFieldType.Colour or ClubFieldType.Bool ? value : checked(value * o.Scale);
         void Range(long min, long max) { if (raw < min || raw > max) throw new ArgumentOutOfRangeException(nameof(value), value, $"Out of range for {o.Type}"); }
         switch (o.Type)
         {

@@ -14,15 +14,7 @@ public sealed partial class MainWindow
     IReadOnlyList<CityRecord>? cityCatalogue;
     readonly Dictionary<ulong, bool> goalkeeperColumn = [];
 
-    /// <summary>FMRTE's Information page: personal details, then Technical, Mental, Physical and Hidden columns on one screen.</summary>
-    Control InformationSection(PlayerRecord player)
-    {
-        var personal = InformationPanel(player);
-        personal.Width = 262;
-        personal.HorizontalAlignment = HorizontalAlignment.Left;
-        personal.VerticalAlignment = VerticalAlignment.Top;
-
-        var host = new Grid
+    internal static Grid InformationColumns() => new Grid
         {
             ColumnDefinitions =
             {
@@ -31,10 +23,20 @@ public sealed partial class MainWindow
                 new ColumnDefinition(1, GridUnitType.Star) { MinWidth = 144 },
                 new ColumnDefinition(1, GridUnitType.Star) { MinWidth = 144 },
             },
-            ColumnSpacing = 6,
+            ColumnSpacing = 8,
             HorizontalAlignment = HorizontalAlignment.Stretch,
             Margin = new Thickness(0, 0, 0, 12),
         };
+
+    /// <summary>FMRTE's Information page: personal details, then Technical, Mental, Physical and Hidden columns on one screen.</summary>
+    Control InformationSection(PlayerRecord player)
+    {
+        var personal = InformationPanel(player);
+        personal.Width = 262;
+        personal.HorizontalAlignment = HorizontalAlignment.Left;
+        personal.VerticalAlignment = VerticalAlignment.Top;
+
+        var host = InformationColumns();
 
         var column0 = new StackPanel
         {
@@ -314,18 +316,20 @@ public sealed partial class MainWindow
         }
 
         panel.Children.Add(UiKit.Card("Personal Details", rowsStack));
-        bool SaveInformation()
+        void SaveInformation(PlayerPage page)
         {
+            if (page.Player.Address != player.Address || page.Player.Id != player.Id || page.Player.VtableRva != player.VtableRva)
+                throw new StaleObjectException("Player tab changed");
             int? newDays = null;
             if (days is not null && days.Text != daysBefore!.Value.ToString(Inv))
             {
-                if (!int.TryParse(days.Text, out var d) || d < 0 || d > 36500) { status.Text = Loc.S("Days in Country: enter 0–36500"); return false; }
+                if (!int.TryParse(days.Text, out var d) || d < 0 || d > 36500) throw new InvalidOperationException(Loc.S("Days in Country: enter 0–36500"));
                 newDays = d;
             }
             var writes = new List<Action>();
             void Field(PlayerField field, long? value)
             {
-                if (value is { } v && values.TryGetValue(field, out long before) && v != before) writes.Add(() => fields.Set(player, field, before, v));
+                if (value is { } v && values.TryGetValue(field, out long before) && v != before) writes.Add(() => page.Set(field, before, v));
             }
             Field(PlayerField.NationalityInfo, nationalityInfo());
             Field(PlayerField.BodyType, bodyType());
@@ -341,21 +345,13 @@ public sealed partial class MainWindow
                 Field(PlayerField.ArrivedInCountry, date.Year * 10000 + date.Month * 100 + date.Day);
             }
             if (chosenNation is { } nation && nation.Address != (player.Nationality?.Address ?? 0) && player.Nationality is { } oldNation)
-                writes.Add(() => session.Origin.SetNationality(player, oldNation.Address, nation));
+                writes.Add(() => page.Origin.SetNationality(player, oldNation.Address, nation));
             if (chosenCity is { } pickedCity && pickedCity.Address != cityBefore && cities.Read(pickedCity.Address) is { } newCity)
-                writes.Add(() => session.Origin.SetCity(player, cityBefore, newCity));
+                writes.Add(() => page.Origin.SetCity(player, cityBefore, newCity));
             if (retired() is { } ret && ret != (statuses.InternationalRetirement is not null))
-                writes.Add(ret ? () => session.AddInternationalRetirement(player, statuses)
-                               : () => new RelationshipWriter(session.Memory, session.Profile, session.Game.ModuleBase).Remove(player, statuses.InternationalRetirement!));
-            try
-            {
-                backend.Edits.Execute("Player", player.DisplayName, "Page save", () => { foreach (var w in writes) w(); });
-                status.Text = Loc.S("Saved information. Continue in FM to see updates.");
-                // The nationality lives on the player record; reload it so the next write checks against the new nation.
-                if ((chosenNation?.Address ?? 0) != (player.Nationality?.Address ?? 0) && backend.Players.Reload(player.Address) is { } fresh) { fresh.GameDate = backend.GameDate; selected = fresh; ReplaceRow(fresh); }
-                return true;
-            }
-            catch (Exception ex) { status.Text = Loc.F("Some information changes may have been saved. {0}", UserMessage.For(ex)); return false; }
+                writes.Add(ret ? () => page.Relations.AddInternationalRetirement(player, statuses, session.AllocateGameBlock)
+                               : () => page.Relations.Remove(player, statuses.InternationalRetirement!));
+            foreach (var write in writes) write();
         }
         informationDirty = () => checks.Any(changed => changed());
         saveInformation = SaveInformation;
