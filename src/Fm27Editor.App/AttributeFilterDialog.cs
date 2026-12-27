@@ -395,7 +395,13 @@ public sealed partial class AttributeFilterDialog : Window
     {
         Title = Loc.S(fmLike ? "FM like Search" : "Advanced Search");
         isFmLike = fmLike;
-        if (fmLike) foreach (var key in initialFilter.OrConditions) fmOrConditions.Add(key);
+        if (fmLike)
+        {
+            foreach (var key in initialFilter.OrConditions) fmOrConditions.Add(key);
+            foreach (var position in initialFilter.PositionOrConditions) fmPositionOrConditions.Add(position);
+            if (initialFilter.PositionOrConditions.Count == 0 && initialFilter.MatchAnyPosition && initialFilter.Positions.Count > 1)
+                foreach (var position in initialFilter.Positions.OrderBy(p => p).Skip(1)) fmPositionOrConditions.Add(position);
+        }
         excludeLoaned.IsChecked = initialFilter.ExcludeLoanedPlayers ?? (fmLike ? true : null);
         excludeLoaned.IsThreeState = !fmLike;
         this.showMca = showMca;
@@ -798,7 +804,15 @@ public sealed partial class AttributeFilterDialog : Window
                 maxPaBox.Text = chosen.MaxPa?.ToString() ?? "";
                 posMinRatingInput.Value = Math.Clamp(chosen.PositionMinRating, 1, 20);
                 fmOrConditions.Clear();
-                if (isFmLike) foreach (var key in chosen.OrConditions ?? []) fmOrConditions.Add(key);
+                fmPositionOrConditions.Clear();
+                if (isFmLike)
+                {
+                    foreach (var key in chosen.OrConditions ?? []) fmOrConditions.Add(key);
+                    foreach (var position in chosen.PositionOrConditions ?? []) fmPositionOrConditions.Add(position);
+                    var chosenPositions = chosen.Positions ?? [];
+                    if (chosen.PositionOrConditions is not { Count: > 0 } && chosen.MatchAnyPosition && chosenPositions.Count > 1)
+                        foreach (var position in chosenPositions.OrderBy(p => p).Skip(1)) fmPositionOrConditions.Add(position);
+                }
                 positionMatchMode.SelectedIndex = chosen.MatchAnyPosition ? 0 : 1;
                 excludeLoaned.IsChecked = chosen.ExcludeLoanedPlayers ?? (isFmLike ? true : null);
                 contractTypeCombo.SelectedIndex = Math.Max(0, Array.FindIndex(ContractTypeOptions, o => o.Value == chosen.ContractType));
@@ -889,6 +903,7 @@ public sealed partial class AttributeFilterDialog : Window
                 ResultPositionMinRating)
             {
                 OrConditions = ResultOrConditions,
+                PositionOrConditions = ResultPositionOrConditions,
                 MatchAnyPosition = ResultMatchAnyPosition,
                 ExcludeLoanedPlayers = ResultExcludeLoanedPlayers,
                 ForeignQuotaOnly = ResultForeignQuotaOnly,
@@ -1855,6 +1870,7 @@ public sealed partial class AttributeFilterDialog : Window
             minRoleScoreBox.Text = "";
             posMinRatingInput.Value = isFmLike ? FmDefaultPositionRating : 15;
             fmOrConditions.Clear();
+            fmPositionOrConditions.Clear();
             positionMatchMode.SelectedIndex = 0;
             excludeLoaned.IsChecked = isFmLike ? true : null;
             updatingControls = false;

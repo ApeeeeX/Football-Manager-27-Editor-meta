@@ -103,6 +103,7 @@ public sealed partial class MainWindow : Window
     readonly List<PlayerPosition> activePositions = [];
     readonly Dictionary<PlayerPosition, int> activePositionThresholds = [];
     readonly Dictionary<PlayerPosition, NumericRange> activePositionRanges = [];
+    IReadOnlyList<PlayerPosition> activePositionOrConditions = [];
     readonly Dictionary<string, NumericRange> activeNumericRanges = [];
     ulong activePreferredMoves;
     int activePosMinRating = 15;
@@ -449,6 +450,7 @@ public sealed partial class MainWindow : Window
                 if (preset.Positions is not null) activePositions.AddRange(preset.Positions);
                 activePositionThresholds.Clear();
                 activePositionRanges.Clear();
+                activePositionOrConditions = preset.PositionOrConditions ?? [];
                 if (preset.PositionRanges is { } pRanges)
                     foreach (var (position, range) in pRanges) activePositionRanges[position] = range;
                 if (preset.PositionThresholds is { } thresholds)
@@ -513,6 +515,7 @@ public sealed partial class MainWindow : Window
         activePositions.Clear();
         activePositionThresholds.Clear();
         activePositionRanges.Clear();
+        activePositionOrConditions = [];
         activeNumericRanges.Clear();
         activePreferredMoves = 0;
         activePosMinRating = 15;
@@ -616,6 +619,7 @@ public sealed partial class MainWindow : Window
             foreach (var (position, rating) in dialog.ResultPositionThresholds) activePositionThresholds[position] = rating;
             activePositionRanges.Clear();
             foreach (var (position, range) in dialog.ResultPositionRanges) activePositionRanges[position] = range;
+            activePositionOrConditions = dialog.ResultPositionOrConditions;
             activeNumericRanges.Clear();
             foreach (var (key, range) in dialog.ResultNumericRanges) activeNumericRanges[key] = range;
             activePreferredMoves = dialog.ResultPreferredMoves;
@@ -1255,6 +1259,7 @@ public sealed partial class MainWindow : Window
             Positions = activePositions.ToArray(),
             PositionThresholds = new Dictionary<PlayerPosition, int>(activePositionThresholds),
             PositionRanges = new Dictionary<PlayerPosition, NumericRange>(activePositionRanges),
+            PositionOrConditions = activePositionOrConditions,
             NumericRanges = activeNumericRanges
                 .Where(entry => entry.Key != "MCA" || metaToggle.IsChecked == true)
                 .ToDictionary(entry => entry.Key, entry => entry.Value),

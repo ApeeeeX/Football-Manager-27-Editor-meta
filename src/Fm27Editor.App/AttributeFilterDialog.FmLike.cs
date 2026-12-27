@@ -20,6 +20,7 @@ public sealed partial class AttributeFilterDialog
     readonly Dictionary<PlayerPosition, NumericUpDown> fmPitchRatings = [];
     readonly Dictionary<PlayerPosition, NumericUpDown> fmRowRatings = [];
     bool updatingFmRatings;
+    bool updatingFmAttributeRatings;
     TabControl? fmTabs;
     readonly List<(string Name, Control Page, Func<bool> Active)> fmPages = [];
 
@@ -248,14 +249,17 @@ public sealed partial class AttributeFilterDialog
     }
 
     readonly HashSet<string> fmOrConditions = [];
+    readonly HashSet<PlayerPosition> fmPositionOrConditions = [];
 
     public IReadOnlyList<string> ResultOrConditions => isFmLike ? fmOrConditions.ToArray() : [];
+    public IReadOnlyList<PlayerPosition> ResultPositionOrConditions => isFmLike ? fmPositionOrConditions.ToArray() : [];
 
     PlayerFilter FmConditionFilter() => new()
     {
         NameQuery = ResultNameQuery, Division = ResultDivision, Club = ResultClub, Nationality = ResultNationality,
         Positions = ResultPositions, PositionRanges = ResultPositionRanges, PositionThresholds = ResultPositionThresholds,
         PositionMinRating = ResultPositionMinRating, MatchAnyPosition = ResultMatchAnyPosition,
+        PositionOrConditions = ResultPositionOrConditions,
         MinAge = ResultMinAge, MaxAge = ResultMaxAge, MinCa = ResultMinCa, MaxCa = ResultMaxCa,
         MinPa = ResultMinPa, MaxPa = ResultMaxPa, ContractStatus = ResultContractStatus,
         NumericRanges = ResultNumericRanges, AttributeThresholds = ResultThresholds,
@@ -292,9 +296,15 @@ public sealed partial class AttributeFilterDialog
                 case "League": value = f.Division!; edit = () => FocusFmCondition(0, divisionCombo); remove = () => divisionCombo.SelectedIndex = 0; break;
                 case "Club": value = f.Club!; edit = () => FocusFmCondition(0, clubCombo); remove = () => clubCombo.SelectedIndex = 0; break;
                 case "Nationality": value = f.Nationality!; edit = () => FocusFmCondition(0, nationCombo); remove = () => nationCombo.SelectedIndex = 0; break;
-                case "Position":
-                    value = string.Join(", ", stagedPositions.OrderBy(p => p).Select(p => $"{PositionLabels.Short(p)} {positionRatings.GetValueOrDefault(p)}"));
-                    remove = () => { stagedPositions.Clear(); positionRanges.Clear(); positionRatings.Clear(); SyncPositionButtons(); };
+                case "Positions":
+                    label = Loc.S("Positions");
+                    remove = () =>
+                    {
+                        stagedPositions.Clear();
+                        positionRanges.Clear();
+                        positionRatings.Clear();
+                        SyncPositionButtons();
+                    };
                     break;
                 case "Age": value = $"{FormatFmRange(ResultMinAge, ResultMaxAge)}"; edit = () => FocusFmControl(minAgeBox); remove = () => { minAgeBox.Text = ""; maxAgeBox.Text = ""; }; break;
                 case "CA": value = $"{FormatFmRange(ResultMinCa, ResultMaxCa)}"; edit = () => FocusFmControl(minCaBox); remove = () => { minCaBox.Text = ""; maxCaBox.Text = ""; }; break;
@@ -314,7 +324,6 @@ public sealed partial class AttributeFilterDialog
                         var attr = f.AttributeThresholds[0];
                         label = PlayerFields.All.FirstOrDefault(x => x.Id == attr.Attribute.ToString())?.Label ?? attr.Attribute.ToString();
                         value = $"{FormatFmRange(attr.MinValue, attr.MaxValue ?? 20)}";
-                        edit = () => { if (fmTabs is not null) fmTabs.SelectedIndex = 1; };
                         remove = () => { staged.Remove(attr.Attribute); SyncAllRowsFromStaged(); };
                     }
                     else if (key.StartsWith("Range:", StringComparison.Ordinal))
@@ -342,20 +351,106 @@ public sealed partial class AttributeFilterDialog
             var name = new TextBlock { Text = Loc.S(label), VerticalAlignment = VerticalAlignment.Center };
             Grid.SetColumn(name, 1); row.Children.Add(name);
             Control valueControl;
-            if (key == "Position")
+            if (key == "Positions")
             {
-                var ratings = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
-                foreach (var pos in stagedPositions.OrderBy(p => p))
+                var positionRows = new StackPanel { Spacing = 1 };
+                foreach (var (position, positionIndex) in stagedPositions.OrderBy(p => p).Select((p, i) => (p, i)))
                 {
-                    var input = CreateFmRatingInput(pos);
-                    fmRowRatings[pos] = input;
-                    ratings.Children.Add(new StackPanel
+                    var positionRow = new Grid
                     {
-                        Orientation = Orientation.Horizontal, Spacing = 4,
-                        Children = { new TextBlock { Text = PositionLabels.Short(pos), VerticalAlignment = VerticalAlignment.Center }, input }
-                    });
+                        ColumnDefinitions = new ColumnDefinitions("72,120,58,*"),
+                        ColumnSpacing = 8,
+                        MinHeight = 32
+                    };
+                    if (positionIndex == 0)
+                        positionRow.Children.Add(MutedLabel("If"));
+                    else
+                    {
+                        var positionConnector = new ComboBox
+                        {
+                            ItemsSource = new[] { Loc.S("AND"), Loc.S("OR") },
+                            SelectedIndex = fmPositionOrConditions.Contains(position) ? 1 : 0,
+                            MinWidth = 64
+                        };
+                        positionConnector.SelectionChanged += (_, _) =>
+                        {
+                            if (positionConnector.SelectedIndex == 1) fmPositionOrConditions.Add(position);
+                            else fmPositionOrConditions.Remove(position);
+                        };
+                        positionRow.Children.Add(positionConnector);
+                    }
+                    var positionLabel = new TextBlock
+                    {
+                        Text = $"{Loc.S("Position")} {PositionLabels.Short(position)}",
+                        VerticalAlignment = VerticalAlignment.Center
+                    };
+                    Grid.SetColumn(positionLabel, 1);
+                    positionRow.Children.Add(positionLabel);
+                    var rating = CreateFmRatingInput(position);
+                    fmRowRatings[position] = rating;
+                    Grid.SetColumn(rating, 2);
+                    positionRow.Children.Add(rating);
+                    positionRows.Children.Add(positionRow);
                 }
-                valueControl = ratings;
+                valueControl = new Border
+                {
+                    Background = UiKit.SurfaceAlt,
+                    BorderBrush = UiKit.BorderSubtle,
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(3),
+                    Padding = new Thickness(6, 2),
+                    Child = positionRows
+                };
+            }
+            else if (key.StartsWith("Attribute:", StringComparison.Ordinal))
+            {
+                var threshold = f.AttributeThresholds[0];
+                var minInput = new NumericUpDown
+                {
+                    Minimum = 1, Maximum = 20, Increment = 1, Width = 48,
+                    ShowButtonSpinner = false, HorizontalContentAlignment = HorizontalAlignment.Right,
+                    Value = threshold.MinValue, FormatString = "0"
+                };
+                var maxInput = new NumericUpDown
+                {
+                    Minimum = 1, Maximum = 20, Increment = 1, Width = 48,
+                    ShowButtonSpinner = false, HorizontalContentAlignment = HorizontalAlignment.Right,
+                    Value = threshold.MaxValue ?? 20, FormatString = "0"
+                };
+                void CommitRange(bool minimumChanged, decimal rawValue)
+                {
+                    if (updatingFmAttributeRatings) return;
+                    int min = Math.Clamp((int)(staged[threshold.Attribute].Min), 1, 20);
+                    int max = Math.Clamp(staged[threshold.Attribute].Max, 1, 20);
+                    if (minimumChanged)
+                    {
+                        min = Math.Clamp((int)rawValue, 1, 20);
+                        if (min > max) max = min;
+                    }
+                    else
+                    {
+                        max = Math.Clamp((int)rawValue, 1, 20);
+                        if (max < min) min = max;
+                    }
+                    staged[threshold.Attribute] = (min, max);
+                    updatingFmAttributeRatings = true;
+                    minInput.Value = min;
+                    maxInput.Value = max;
+                    if (rows.TryGetValue(threshold.Attribute, out var attributeRow)) SyncRow(attributeRow);
+                    updatingFmAttributeRatings = false;
+                }
+                minInput.ValueChanged += (_, e) => { if (e.NewValue is { } v) CommitRange(true, v); };
+                maxInput.ValueChanged += (_, e) => { if (e.NewValue is { } v) CommitRange(false, v); };
+                valueControl = new StackPanel
+                {
+                    Orientation = Orientation.Horizontal, Spacing = 5, VerticalAlignment = VerticalAlignment.Center,
+                    Children =
+                    {
+                        minInput,
+                        MutedLabel("to"),
+                        maxInput
+                    }
+                };
             }
             else
             {

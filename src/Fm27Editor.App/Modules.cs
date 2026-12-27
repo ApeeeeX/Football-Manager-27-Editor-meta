@@ -63,6 +63,7 @@ public sealed record PlayerFilter
     public IReadOnlyList<PlayerPosition> Positions { get; init; } = [];
     public IReadOnlyDictionary<PlayerPosition, int> PositionThresholds { get; init; } = new Dictionary<PlayerPosition, int>();
     public IReadOnlyDictionary<PlayerPosition, NumericRange> PositionRanges { get; init; } = new Dictionary<PlayerPosition, NumericRange>();
+    public IReadOnlyList<PlayerPosition> PositionOrConditions { get; init; } = [];
     public IReadOnlyDictionary<string, NumericRange> NumericRanges { get; init; } = new Dictionary<string, NumericRange>();
     public ulong RequiredPreferredMoves { get; init; }
     public int PositionMinRating { get; init; } = 15;
@@ -118,6 +119,7 @@ public sealed record FilterPreset(
     public bool ForeignQuotaOnly { get; init; }
     public IReadOnlyDictionary<PlayerPosition, int>? PositionThresholds { get; init; }
     public IReadOnlyDictionary<PlayerPosition, NumericRange>? PositionRanges { get; init; }
+    public IReadOnlyList<PlayerPosition>? PositionOrConditions { get; init; }
     public IReadOnlyDictionary<string, NumericRange>? NumericRanges { get; init; }
     public ulong RequiredPreferredMoves { get; init; }
     public string? Division { get; init; }
@@ -409,34 +411,35 @@ public sealed class PlayersModule : IEditorModule
             return false;
         }
         if (filter.RequiredPreferredMoves != 0 && (p.PreferredMoveBits is not { } moves || (moves & filter.RequiredPreferredMoves) != filter.RequiredPreferredMoves)) return false;
-        if (filter.PositionRanges.Count > 0)
+        if (filter.PositionRanges.Count > 0 || filter.PositionThresholds.Count > 0 || filter.Positions.Count > 0)
         {
-            bool MatchesPosition(KeyValuePair<PlayerPosition, NumericRange> entry)
+            var positions = filter.Positions.Concat(filter.PositionRanges.Keys).Concat(filter.PositionThresholds.Keys).Distinct().ToArray();
+            bool MatchesPosition(PlayerPosition position)
             {
-                var (position, range) = entry;
-                int val = p.Position(position);
-                return !(range.Min is { } lo && val < lo) && !(range.Max is { } hi && val > hi);
-            }
-            if (filter.MatchAnyPosition ? !filter.PositionRanges.Any(MatchesPosition) : !filter.PositionRanges.All(MatchesPosition)) return false;
-        }
-        else if (filter.PositionThresholds.Count > 0)
-        {
-            bool MatchesPosition(KeyValuePair<PlayerPosition, int> entry) => p.Position(entry.Key) >= entry.Value;
-            if (filter.MatchAnyPosition ? !filter.PositionThresholds.Any(MatchesPosition) : !filter.PositionThresholds.All(MatchesPosition)) return false;
-        }
-        else if (filter.Positions.Count > 0)
-        {
-            int minPos = Math.Clamp(filter.PositionMinRating, 1, 20);
-            bool anyPos = false;
-            for (int i = 0; i < filter.Positions.Count; i++)
-            {
-                if (p.Position(filter.Positions[i]) >= minPos)
+                if (filter.PositionRanges.TryGetValue(position, out var range))
                 {
-                    anyPos = true;
-                    break;
+                    int rating = p.Position(position);
+                    return !(range.Min is { } lo && rating < lo) && !(range.Max is { } hi && rating > hi);
                 }
+                int threshold = filter.PositionThresholds.GetValueOrDefault(position, filter.PositionMinRating);
+                return p.Position(position) >= threshold;
             }
-            if (!anyPos) return false;
+
+            if (filter.PositionOrConditions.Count > 0)
+            {
+                var orPositions = filter.PositionOrConditions.ToHashSet();
+                if (!PlayerSearchConditions.Evaluate(positions.Select((position, index) =>
+                        (index > 0 && orPositions.Contains(position), MatchesPosition(position))))) return false;
+            }
+            else if (filter.PositionRanges.Count > 0)
+            {
+                if (filter.MatchAnyPosition ? !positions.Any(MatchesPosition) : !positions.All(MatchesPosition)) return false;
+            }
+            else if (filter.PositionThresholds.Count > 0)
+            {
+                if (filter.MatchAnyPosition ? !positions.Any(MatchesPosition) : !positions.All(MatchesPosition)) return false;
+            }
+            else if (!positions.Any(MatchesPosition)) return false;
         }
         for (int i = 0; i < filter.AttributeThresholds.Count; i++)
         {

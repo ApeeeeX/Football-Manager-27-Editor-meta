@@ -20,9 +20,24 @@ public static class PlayerSearchConditions
         if (!string.IsNullOrWhiteSpace(f.Division)) Add("League", new() { Division = f.Division });
         if (!string.IsNullOrWhiteSpace(f.Club)) Add("Club", new() { Club = f.Club });
         if (!string.IsNullOrWhiteSpace(f.Nationality)) Add("Nationality", new() { Nationality = f.Nationality });
-        if (f.Positions.Count > 0 || f.PositionRanges.Count > 0 || f.PositionThresholds.Count > 0)
-            Add("Position", new() { Positions = f.Positions, PositionRanges = f.PositionRanges,
-                PositionThresholds = f.PositionThresholds, PositionMinRating = f.PositionMinRating, MatchAnyPosition = f.MatchAnyPosition });
+        var positions = f.Positions.Concat(f.PositionRanges.Keys).Concat(f.PositionThresholds.Keys).Distinct().OrderBy(p => p).ToArray();
+        if (positions.Length > 0)
+        {
+            var positionRanges = positions.ToDictionary(position => position, position =>
+                f.PositionRanges.TryGetValue(position, out var savedRange)
+                    ? savedRange
+                    : new NumericRange(f.PositionThresholds.TryGetValue(position, out int threshold) ? threshold : f.PositionMinRating, 20));
+            Add("Positions", new()
+            {
+                Positions = positions,
+                PositionRanges = positionRanges,
+                PositionThresholds = positions.ToDictionary(position => position,
+                    position => (int)(positionRanges[position].Min ?? f.PositionMinRating)),
+                PositionOrConditions = f.PositionOrConditions,
+                PositionMinRating = f.PositionMinRating,
+                MatchAnyPosition = false
+            });
+        }
         if (f.MinAge is not null || f.MaxAge is not null) Add("Age", new() { MinAge = f.MinAge, MaxAge = f.MaxAge });
         if (f.MinCa is not null || f.MaxCa is not null) Add("CA", new() { MinCa = f.MinCa, MaxCa = f.MaxCa });
         if (f.MinPa is not null || f.MaxPa is not null) Add("PA", new() { MinPa = f.MinPa, MaxPa = f.MaxPa });
@@ -36,7 +51,7 @@ public static class PlayerSearchConditions
             Add("Role", new() { RoleCode = f.RoleCode, MinRoleScore = f.MinRoleScore });
         var common = f with { OrConditions = [], NameQuery = null, Division = null, Club = null, Nationality = null,
             Positions = [], PositionRanges = new Dictionary<PlayerPosition, NumericRange>(),
-            PositionThresholds = new Dictionary<PlayerPosition, int>(), MinAge = null, MaxAge = null,
+            PositionThresholds = new Dictionary<PlayerPosition, int>(), PositionOrConditions = [], MinAge = null, MaxAge = null,
             MinCa = null, MaxCa = null, MinPa = null, MaxPa = null, ContractStatus = null,
             NumericRanges = new Dictionary<string, NumericRange>(), AttributeThresholds = [],
             RequiredPreferredMoves = 0, RoleCode = null, MinRoleScore = null };
