@@ -75,6 +75,7 @@ internal sealed class MyClubCompositionView
     readonly ComboBox formationPicker = new() { MinWidth = 110, MaxDropDownHeight = 300 };
     readonly TextBox presetName = new() { Watermark = "Selection name…", Width = 150 };
     readonly TextBox search = new() { Watermark = "Search players…", Width = 220 };
+    readonly Grid rosterSearchRow = new() { ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 8, Margin = new Thickness(8, 0, 12, 8) };
     readonly DataGrid roster = ToolGrid.Create();
     readonly StackPanel substituteRows = new() { Spacing = 4 };
     readonly Border substituteDropZone = new() { BorderBrush = UiKit.BorderSubtle, BorderThickness = new Thickness(1), Padding = new Thickness(8) };
@@ -331,10 +332,11 @@ internal sealed class MyClubCompositionView
         clearSelectionButton.Click += (_, _) => ClearSelection();
         Grid.SetColumn(clearSelectionButton, 2);
         squadHeader.Children.Add(clearSelectionButton);
-        Grid.SetColumn(search, 3);
-        Grid.SetColumn(rosterCount, 4);
-        squadHeader.Children.Add(search);
+        Grid.SetColumn(rosterCount, 3);
         squadHeader.Children.Add(rosterCount);
+        rosterSearchRow.Children.Add(new TextBlock { Text = Loc.S("Search players"), Foreground = UiKit.TextSecondary, VerticalAlignment = VerticalAlignment.Center });
+        Grid.SetColumn(search, 1);
+        rosterSearchRow.Children.Add(search);
 
         formationControlsPanel.Children.Add(new TextBlock { Text = Loc.S("Formations"), FontSize = 14, FontWeight = FontWeight.SemiBold, Foreground = UiKit.TextPrimary });
         var formationActions = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 8, LineSpacing = 5 };
@@ -357,6 +359,8 @@ internal sealed class MyClubCompositionView
         rightPanel.Children.Add(selectionTools);
         DockPanel.SetDock(squadHeader, Dock.Top);
         rightPanel.Children.Add(squadHeader);
+        DockPanel.SetDock(rosterSearchRow, Dock.Top);
+        rightPanel.Children.Add(rosterSearchRow);
         rightPanel.Children.Add(roster);
 
         contentGrid.ColumnDefinitions = new ColumnDefinitions("1*,1.45*");
@@ -1224,6 +1228,7 @@ internal sealed class MyClubCompositionView
         formationControlsPanel.IsVisible = buildingFormation;
         selectionTools.IsVisible = hasFormation && !buildingFormation;
         squadHeader.IsVisible = !buildingFormation;
+        rosterSearchRow.IsVisible = !buildingFormation;
         editFormationButton.Content = Loc.S(hasFormation ? "Edit formation" : "Add formation");
         editFormationButton.IsVisible = available && !buildingFormation;
         clearSelectionButton.IsVisible = hasFormation && !buildingFormation;

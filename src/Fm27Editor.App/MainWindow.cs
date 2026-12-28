@@ -1065,6 +1065,33 @@ public sealed partial class MainWindow : Window
         if (module is null) return;
         foreach (var c in module.Columns)
         {
+            if (module is PlayersModule && c.Title == "Name")
+            {
+                grid.Columns.Add(new DataGridTemplateColumn
+                {
+                    Header = Loc.S(c.Title),
+                    SortMemberPath = c.Binding,
+                    Width = new DataGridLength(1.5, DataGridLengthUnitType.Star),
+                    MinWidth = 150,
+                    CellTemplate = new FuncDataTemplate<PlayerRecord>((p, _) =>
+                    {
+                        if (p is null) return null;
+                        var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 4 };
+                        row.Children.Add(new TextBlock
+                        {
+                            Text = p.DisplayName,
+                            VerticalAlignment = VerticalAlignment.Center,
+                            TextTrimming = TextTrimming.CharacterEllipsis,
+                            Margin = new Thickness(8, 0),
+                        });
+                        var copy = CreateCopyNameButton(() => p.DisplayName, 22);
+                        Grid.SetColumn(copy, 1);
+                        row.Children.Add(copy);
+                        return row;
+                    }),
+                });
+                continue;
+            }
             if (module is PlayersModule && c.Title == "CA" && metaToggle.IsChecked == true)
             {
                 grid.Columns.Add(new DataGridTemplateColumn
@@ -1207,6 +1234,30 @@ public sealed partial class MainWindow : Window
             {
                 ["MCA"] = p => McaCalculator.IsGoalkeeper(p) ? null : ScoutingMetrics.McaRounded(p),
             });
+    }
+
+    Button CreateCopyNameButton(Func<string> getName, double size = 26)
+    {
+        var button = new Button
+        {
+            Width = size,
+            Height = size,
+            Padding = new Thickness(4),
+            VerticalAlignment = VerticalAlignment.Center,
+            Content = new PathIcon
+            {
+                Width = size <= 22 ? 13 : 16,
+                Height = size <= 22 ? 13 : 16,
+                Data = Geometry.Parse("M16,1H4C2.9,1 2,1.9 2,3V17H4V3H16V1M19,5H8C6.9,5 6,5.9 6,7V21C6,22.1 6.9,23 8,23H19C20.1,23 21,22.1 21,21V7C21,5.9 20.1,5 19,5M19,21H8V7H19V21Z"),
+            },
+        };
+        ToolTip.SetTip(button, Loc.S("Copy full name"));
+        button.Click += async (_, _) =>
+        {
+            if (TopLevel.GetTopLevel(button)?.Clipboard is { } clipboard)
+                await clipboard.SetTextAsync(getName());
+        };
+        return button;
     }
 
     void RefreshMetaPresentation()
@@ -1586,7 +1637,8 @@ public sealed partial class MainWindow : Window
             }));
         }
         var portrait = graphics.Image("person", player.Id, 72);
-        var identityHeader = UiKit.EntityBanner(player.DisplayName, badges, commands.Children.Count > 0 ? commands : null, portrait);
+        var identityHeader = UiKit.EntityBannerWithTitleAction(player.DisplayName, badges,
+            commands.Children.Count > 0 ? commands : null, CreateCopyNameButton(() => player.DisplayName, 26), portrait);
         if (playerTab is not null)
         {
             playerTab.Player = player;

@@ -304,6 +304,22 @@ static class UiKit
         Control? badgeRow,
         Control? rightCommands,
         params Control[] leadingVisuals)
+        => BuildEntityBanner(title, badgeRow, rightCommands, null, leadingVisuals);
+
+    public static Border EntityBannerWithTitleAction(
+        string title,
+        Control? badgeRow,
+        Control? rightCommands,
+        Control titleAction,
+        params Control[] leadingVisuals)
+        => BuildEntityBanner(title, badgeRow, rightCommands, titleAction, leadingVisuals);
+
+    static Border BuildEntityBanner(
+        string title,
+        Control? badgeRow,
+        Control? rightCommands,
+        Control? titleAction,
+        Control[] leadingVisuals)
     {
         var dock = new DockPanel { LastChildFill = true };
         if (rightCommands is not null)
@@ -330,7 +346,13 @@ static class UiKit
             Spacing = 5,
             VerticalAlignment = VerticalAlignment.Center,
         };
-        textStack.Children.Add(new TextBlock
+        var titleRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 6,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        titleRow.Children.Add(new TextBlock
         {
             Text = title,
             FontSize = 24,
@@ -339,6 +361,9 @@ static class UiKit
             LetterSpacing = -0.2,
             TextTrimming = TextTrimming.CharacterEllipsis,
         });
+        if (titleAction is not null)
+            titleRow.Children.Add(titleAction);
+        textStack.Children.Add(titleRow);
         if (badgeRow is not null)
             textStack.Children.Add(badgeRow);
 
