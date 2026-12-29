@@ -115,6 +115,40 @@ public sealed partial class MainWindow
         };
         metaStartup.IsCheckedChanged += (_, _) => MetaSetting.SetEnableAtStartup(metaStartup.IsChecked == true);
 
+        var colourMaster = new CheckBox
+        {
+            Content = Loc.S("Colour player values"), IsChecked = Fm27Editor.Core.Settings.PlayerColorSetting.Enabled,
+            VerticalAlignment = VerticalAlignment.Center, Foreground = UiKit.TextSecondary,
+        };
+        var colourFields = new StackPanel { Spacing = 3, Margin = new Thickness(18, 3, 0, 0) };
+        var colourLabels = new Dictionary<string, string>
+        {
+            ["Age"] = "Age", ["Professionalism"] = "Professionalism", ["Height"] = "Height",
+            ["Pace"] = "Pace", ["Stamina"] = "Stamina", ["Acceleration"] = "Acceleration",
+            ["JumpingReach"] = "Jumping Reach", ["MCA"] = "MCA", ["CA"] = "CA", ["PA"] = "PA",
+            ["AskingPrice"] = "Asking Price", ["Country"] = "Country",
+        };
+        var colourChecks = new List<CheckBox>();
+        foreach (var field in Fm27Editor.Core.Settings.PlayerColorSetting.FieldNames)
+        {
+            var check = new CheckBox
+            {
+                Content = Loc.S(colourLabels[field]),
+                IsChecked = Fm27Editor.Core.Settings.PlayerColorSetting.IsFieldEnabled(field),
+                IsEnabled = Fm27Editor.Core.Settings.PlayerColorSetting.Enabled,
+                Foreground = UiKit.TextSecondary,
+            };
+            check.IsCheckedChanged += (_, _) => Fm27Editor.Core.Settings.PlayerColorSetting.SetFieldEnabled(field, check.IsChecked == true);
+            colourChecks.Add(check);
+            colourFields.Children.Add(check);
+        }
+        colourMaster.IsCheckedChanged += (_, _) =>
+        {
+            Fm27Editor.Core.Settings.PlayerColorSetting.SetEnabled(colourMaster.IsChecked == true);
+            foreach (var check in colourChecks) check.IsEnabled = colourMaster.IsChecked == true;
+        };
+        var colourOptions = new StackPanel { Spacing = 3, Children = { colourMaster, colourFields } };
+
         var chooseGraphics = Loc.BindContent(new Button { HorizontalAlignment = HorizontalAlignment.Left }, "Choose Graphics Folder…");
         var graphicsPath = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = UiKit.TextSecondary };
         void ShowGraphicsPath()
@@ -128,7 +162,7 @@ public sealed partial class MainWindow
         {
             Title = Loc.S("Settings"), Width = 470, SizeToContent = SizeToContent.Height, CanResize = false,
             WindowStartupLocation = WindowStartupLocation.CenterOwner, Background = UiKit.WindowBg,
-            Content = new StackPanel { Margin = new Thickness(20), Spacing = 14, Children = { row, currencyRow, langRow, metaStartup, graphicsRow } },
+            Content = new StackPanel { Margin = new Thickness(20), Spacing = 14, Children = { row, currencyRow, langRow, metaStartup, colourOptions, graphicsRow } },
         };
         chooseGraphics.Click += async (_, _) =>
         {

@@ -177,6 +177,7 @@ public sealed partial class MainWindow : Window
 
     public MainWindow()
     {
+        PlayerColorSetting.Changed += ReloadCurrentScreen;
         Title = "Football Manager 27 Editor";
         Icon = new Avalonia.Controls.WindowIcon(Avalonia.Platform.AssetLoader.Open(new Uri("avares://Fm27Editor/Assets/icon.png")));
         Width = 1100;
@@ -351,6 +352,60 @@ public sealed partial class MainWindow : Window
         AddScreen(host => new InjuryTypeScreen(host));
         ShowModule("My Club");
     }
+
+    static bool ColourEnabled(string field) => PlayerColorSetting.Enabled && PlayerColorSetting.IsFieldEnabled(field);
+
+    static IBrush AgeColor(int age) => Brush(age is >= 15 and <= 18 ? "#38BDF8" : age is >= 19 and <= 22 ? "#4ADE80" : age is >= 23 and <= 30 ? "#FACC15" : age is >= 31 and <= 45 ? "#F87171" : "#F1F5F9");
+
+    static IBrush HeightColor(int height) => Brush(height <= 165 ? "#F87171" : height <= 175 ? "#FACC15" : height <= 185 ? "#4ADE80" : "#38BDF8");
+
+    readonly record struct ValueBands(double FirstQuartile, double Median, double ThirdQuartile, bool HasValues);
+
+    static ValueBands Bands(IEnumerable<int> source)
+    {
+        var values = source.Order().ToArray();
+        if (values.Length == 0) return default;
+        static double Quantile(int[] sorted, double fraction)
+        {
+            double index = (sorted.Length - 1) * fraction;
+            int low = (int)Math.Floor(index), high = (int)Math.Ceiling(index);
+            return sorted[low] + (sorted[high] - sorted[low]) * (index - low);
+        }
+        return new(Quantile(values, .25), Quantile(values, .5), Quantile(values, .75), true);
+    }
+
+    static IBrush BandColor(int value, ValueBands bands)
+    {
+        if (!bands.HasValues) return UiKit.TextPrimary;
+        return Brush(value <= bands.FirstQuartile ? "#F87171" : value <= bands.Median ? "#FACC15" : value <= bands.ThirdQuartile ? "#4ADE80" : "#38BDF8");
+    }
+
+    static IBrush PriceColor(long price, long budget)
+    {
+        if (price <= 0) return Brush("#38BDF8");
+        if (budget <= 0) return Brush("#F87171");
+        double percent = price * 100d / budget;
+        return Brush(percent <= 30 ? "#38BDF8" : percent <= 60 ? "#4ADE80" : percent <= 100 ? "#F59E0B" : "#F87171");
+    }
+
+    static readonly HashSet<string> EuropeanCountries = new(new[]
+    {
+        "Albania", "Andorra", "Armenia", "Austria", "Azerbaijan", "Belarus", "Belgium", "Bosnia and Herzegovina", "Bulgaria",
+        "Croatia", "Cyprus", "Czech Republic", "Czechia", "Denmark", "England", "Estonia", "Faroe Islands", "Finland", "France",
+        "Georgia", "Germany", "Gibraltar", "Greece", "Hungary", "Iceland", "Ireland", "Isle of Man", "Italy", "Kazakhstan", "Kosovo",
+        "Latvia", "Liechtenstein", "Lithuania", "Luxembourg", "Malta", "Moldova", "Monaco", "Montenegro", "Netherlands", "The Netherlands", "North Macedonia",
+        "Northern Ireland", "Norway", "Poland", "Portugal", "Romania", "Russia", "San Marino", "Scotland", "Serbia", "Slovakia", "Slovenia",
+        "Spain", "Sweden", "Switzerland", "Turkey", "Türkiye", "Ukraine", "Vatican City", "Wales",
+        "Allemagne", "Autriche", "Belgique", "Biélorussie", "Bosnie-Herzégovine", "Danemark", "Écosse", "Espagne", "Estonie", "Finlande",
+        "Géorgie", "Grèce", "Hongrie", "Irlande", "Islande", "Italie", "Lettonie", "Lituanie", "Luxembourg", "Macédoine du Nord",
+        "Malte", "Moldavie", "Monténégro", "Norvège", "Pays-Bas", "Pologne", "Portugal", "Roumanie", "Russie", "Saint-Marin",
+        "Serbie", "Slovaquie", "Slovénie", "Suède", "Suisse", "Tchéquie", "Turquie", "Ukraine", "Angleterre", "Pays de Galles", "Irlande du Nord",
+    }.Select(NormalizeCountry), StringComparer.OrdinalIgnoreCase);
+
+    static string NormalizeCountry(string name) => new string(name.Trim().Normalize(System.Text.NormalizationForm.FormD)
+        .Where(c => System.Globalization.CharUnicodeInfo.GetUnicodeCategory(c) != System.Globalization.UnicodeCategory.NonSpacingMark).ToArray()).Normalize(System.Text.NormalizationForm.FormC);
+
+    static bool IsEuropeanCountry(string name) => EuropeanCountries.Contains(NormalizeCountry(name));
 
     void OnSectionEdited(string entity, bool dirty)
     {
@@ -1137,6 +1192,7 @@ public sealed partial class MainWindow : Window
             if (data is not null) RegenIds.Current = RegenIds.FirstCreatedId(data.Players.Where(p => p.Id is not null).Select(p => p.Id!.Value));
             if (current != generation) return;
             rows = loaded;
+            if (module is PlayersModule) ConfigureColumns();
             InvalidateRetiringPlayers();
             if (data is null && retiringGrid?.IsVisible == true) RefreshRetiringPlayers();
             InvalidateFutureTransfers();
@@ -1178,6 +1234,33 @@ public sealed partial class MainWindow : Window
         grid.Columns.Clear();
         sortHeaderIndicators.Clear();
         if (module is null) return;
+        long? transferBudget = null;
+        var abilityBands = new Dictionary<string, ValueBands>();
+        if (module is PlayersModule && PlayerColorSetting.Enabled)
+        {
+            var playerPopulation = backend.Data?.Players ?? rows.OfType<PlayerRecord>().ToArray();
+            abilityBands["CA"] = Bands(playerPopulation.Select(p => (int)p.CurrentAbility));
+            abilityBands["PA"] = Bands(playerPopulation.Select(p => (int)p.PotentialAbility));
+            abilityBands["MCA"] = Bands(playerPopulation.Where(p => !McaCalculator.IsGoalkeeper(p)).Select(ScoutingMetrics.McaRounded));
+        }
+        if (module is PlayersModule && PlayerColorSetting.Enabled && PlayerColorSetting.IsFieldEnabled("AskingPrice")
+            && backend.State.Status == ConnectionStatus.Connected)
+        {
+            var managerClubs = backend.Data is { } data && ReferenceEquals(data.Session, backend.Session)
+                ? ReadCurrentHumanManagers(data.Session).Where(m => m.Club is not null).Select(m => (ulong?)m.Club!.Address)
+                : Enumerable.Empty<ulong?>();
+            var candidates = managerClubs
+                .Concat(new[] { myClubView?.SelectedClubAddress })
+                .Where(address => address.HasValue && address.Value != 0).Select(address => address!.Value).Distinct();
+            var access = new ClubFieldAccess(backend.Session.Memory, backend.Session.Profile, backend.Session.ModuleBase);
+            var finance = new ClubFinanceReader(backend.Session.Memory, backend.Session.Profile, backend.Session.ModuleBase);
+            foreach (ulong clubAddress in candidates)
+            {
+                transferBudget = access.Read(clubAddress, ClubField.TransferBudgetRemaining)
+                    ?? finance.Read(clubAddress)?.TransferBudget;
+                if (transferBudget is not null) break;
+            }
+        }
         foreach (var c in module.Columns)
         {
             if (module is PlayersModule && c.Title == "Name")
@@ -1210,7 +1293,7 @@ public sealed partial class MainWindow : Window
             if (module is PlayersModule && c.Title == "Professionalism")
             {
                 var header = CreatePlayerSortHeader(c.Title, PlayerSortKey.Professionalism);
-                grid.Columns.Add(new DataGridTemplateColumn
+                var colourColumn = new DataGridTemplateColumn
                 {
                     Header = header,
                     Width = new DataGridLength(152),
@@ -1219,12 +1302,15 @@ public sealed partial class MainWindow : Window
                     CellTemplate = new FuncDataTemplate<PlayerRecord>((p, _) => new TextBlock
                     {
                         Text = p is null ? "" : p.PersonalityValue(PersonalityAttribute.Professionalism).ToString(Inv),
+                        Foreground = p is not null && ColourEnabled("Professionalism") ? RatingColor(p.PersonalityValue(PersonalityAttribute.Professionalism)) : UiKit.TextPrimary,
                         HorizontalAlignment = HorizontalAlignment.Right,
                         VerticalAlignment = VerticalAlignment.Center,
                         Margin = new Thickness(8, 0),
                     }),
                     CanUserSort = false,
-                });
+                };
+                if (c.Title != "Nationality") colourColumn.CellStyleClasses.Add("numeric");
+                grid.Columns.Add(colourColumn);
                 continue;
             }
             if (module is PlayersModule && c.Title is "Height" or "Pace" or "Stamina" or "Acceleration" or "Jumping Reach")
@@ -1268,6 +1354,8 @@ public sealed partial class MainWindow : Window
                         return new TextBlock
                         {
                             Text = value.ToString(Inv),
+                            Foreground = p is not null && ColourEnabled(c.Title == "Jumping Reach" ? "JumpingReach" : c.Title)
+                                ? c.Title == "Height" ? HeightColor(value) : RatingColor(value) : UiKit.TextPrimary,
                             HorizontalAlignment = HorizontalAlignment.Right,
                             VerticalAlignment = VerticalAlignment.Center,
                             Margin = new Thickness(8, 0),
@@ -1282,15 +1370,18 @@ public sealed partial class MainWindow : Window
                 grid.Columns.Add(new DataGridTemplateColumn
                 {
                     Header = new TextBlock { Text = "MCA", Tag = "MCA" },
-                    Width = new DataGridLength(48),
-                    MinWidth = 42,
+                    Width = new DataGridLength(60),
+                    MinWidth = 58,
                     CellStyleClasses = { "numeric" },
-                    CellTemplate = new FuncDataTemplate<PlayerRecord>((p, _) => new TextBlock
+                    CellTemplate = new FuncDataTemplate<PlayerRecord>((p, _) =>
                     {
-                        Text = p is null ? "" : McaCalculator.IsGoalkeeper(p) ? "-" : ScoutingMetrics.McaRounded(p).ToString(Inv),
-                        HorizontalAlignment = HorizontalAlignment.Right,
-                        VerticalAlignment = VerticalAlignment.Center,
-                        Margin = new Thickness(8, 0),
+                        int value = p is null || McaCalculator.IsGoalkeeper(p) ? 0 : ScoutingMetrics.McaRounded(p);
+                        return new TextBlock
+                        {
+                            Text = p is null ? "" : McaCalculator.IsGoalkeeper(p) ? "-" : value.ToString(Inv),
+                            Foreground = p is not null && value > 0 && ColourEnabled("MCA") ? BandColor(value, abilityBands.GetValueOrDefault("MCA")) : UiKit.TextPrimary,
+                            HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0),
+                        };
                     }),
                 });
             }
@@ -1299,8 +1390,8 @@ public sealed partial class MainWindow : Window
             {
                 "Name" => new DataGridLength(1.5, DataGridLengthUnitType.Star),
                 "Age" => new DataGridLength(48),
-                "CA" => new DataGridLength(48),
-                "PA" => new DataGridLength(48),
+                "CA" => new DataGridLength(60),
+                "PA" => new DataGridLength(60),
                 "Professionalism" => new DataGridLength(152),
                 "Position" => new DataGridLength(0.9, DataGridLengthUnitType.Star),
                 "Club" => new DataGridLength(1.1, DataGridLengthUnitType.Star),
@@ -1314,7 +1405,8 @@ public sealed partial class MainWindow : Window
                 "Club" => 110,
                 "Position" or "Nationality" => 95,
                 "Asking Price" => 90,
-                "Age" or "CA" or "PA" => 42,
+                "Age" => 42,
+                "CA" or "PA" => 58,
                 "Professionalism" => 148,
                 _ => 50,
             };
@@ -1330,6 +1422,45 @@ public sealed partial class MainWindow : Window
             {
                 col.Header = CreatePlayerSortHeader(c.Title, PlayerSortKey.AskingPrice);
                 col.CanUserSort = false;
+            }
+            if (module is PlayersModule && (c.Title is "Age" or "CA" or "PA" or "Asking Price" or "Nationality"))
+            {
+                string colourField = c.Title == "Nationality" ? "Country" : c.Title;
+                var colourColumn = new DataGridTemplateColumn
+                {
+                    Header = col.Header, SortMemberPath = c.Binding, Width = width, MinWidth = minWidth,
+                    CanUserSort = col.CanUserSort,
+                    CellTemplate = new FuncDataTemplate<PlayerRecord>((p, _) =>
+                    {
+                        if (p is null) return new TextBlock();
+                        string value = c.Title switch
+                        {
+                            "Age" => p.Age?.ToString(Inv) ?? "",
+                            "CA" => p.CurrentAbility.ToString(Inv),
+                            "PA" => p.PotentialAbility.ToString(Inv),
+                            "Asking Price" => p.DisplayAskingPrice?.ToString("N0", Inv) ?? "",
+                            "Nationality" => p.NationalityName,
+                            _ => "",
+                        };
+                        IBrush foreground = UiKit.TextPrimary;
+                        if (ColourEnabled(colourField))
+                        {
+                            foreground = c.Title switch
+                            {
+                                "Age" when p.Age is { } age => AgeColor(age),
+                                "CA" => BandColor(p.CurrentAbility, abilityBands.GetValueOrDefault("CA")),
+                                "PA" => BandColor(p.PotentialAbility, abilityBands.GetValueOrDefault("PA")),
+                                "Asking Price" when transferBudget is { } budget && p.DisplayAskingPrice is { } price => PriceColor(price, budget),
+                                "Nationality" when value.Length > 0 => IsEuropeanCountry(value) ? Brush("#38BDF8") : Brush("#F87171"),
+                                _ => UiKit.TextPrimary,
+                            };
+                        }
+                        return new TextBlock { Text = value, Foreground = foreground, HorizontalAlignment = c.Title is "Age" or "CA" or "PA" or "Asking Price" ? HorizontalAlignment.Right : HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0), TextTrimming = TextTrimming.CharacterEllipsis };
+                    }),
+                };
+                if (c.Title != "Nationality") colourColumn.CellStyleClasses.Add("numeric");
+                grid.Columns.Add(colourColumn);
+                continue;
             }
             if (c.Title is "Age" or "CA" or "PA" or "Asking Price") col.CellStyleClasses.Add("numeric");
             grid.Columns.Add(col);

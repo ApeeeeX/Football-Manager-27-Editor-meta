@@ -117,6 +117,7 @@ internal sealed class MyClubCompositionView
     IReadOnlyList<PlayerRecord> teamPlayers = [];
     LoadedGameData? loadedData;
     ClubEntry? selectedClub;
+    public ulong? SelectedClubAddress => selectedClub?.Address;
     TeamEntry? selectedTeam;
     PlayerRecord? selectedPlayer;
     Control? draggedMarker;
