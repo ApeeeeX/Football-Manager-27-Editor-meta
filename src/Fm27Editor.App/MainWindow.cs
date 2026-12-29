@@ -127,6 +127,7 @@ public sealed partial class MainWindow : Window
     IReadOnlyList<FilterPreset> savedPresets = [];
     string? activePresetName;
     bool sortDescending = true;
+    readonly List<(TextBlock Arrow, PlayerSortKey Key, PlayerAttribute? Attribute)> sortHeaderIndicators = [];
     bool suppressFilterEvents;
 
     readonly Ellipse connectionDot = new() { Width = 8, Height = 8, Fill = Brush("#64748B"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 7, 0) };
@@ -371,6 +372,7 @@ public sealed partial class MainWindow : Window
         {
             new(PlayerSortKey.CurrentAbility, "Sort: CA", null, true),
             new(PlayerSortKey.PotentialAbility, "Sort: PA", null, true),
+            new(PlayerSortKey.Height, "Height", null, true),
             new(PlayerSortKey.Professionalism, "Professionalism", null, true),
             new(PlayerSortKey.AskingPrice, "Sort: Asking Price", null, true),
             // Suspended pending FM27 oracle calibration: RCA / role sort options.
@@ -407,6 +409,7 @@ public sealed partial class MainWindow : Window
                 sortDescending = opt.DefaultDescending;
                 sortDirButton.Content = sortDescending ? "↓" : "↑";
             }
+            RefreshSortHeaderIndicators();
             Filter();
         };
         sortDirButton.Click += (_, _) =>
@@ -414,6 +417,7 @@ public sealed partial class MainWindow : Window
             grid.CollectionView?.SortDescriptions.Clear();
             sortDescending = !sortDescending;
             sortDirButton.Content = sortDescending ? "↓" : "↑";
+            RefreshSortHeaderIndicators();
             Filter();
         };
         divisionFilter.SelectionChanged += (_, _) =>
@@ -1172,6 +1176,7 @@ public sealed partial class MainWindow : Window
     void ConfigureColumns()
     {
         grid.Columns.Clear();
+        sortHeaderIndicators.Clear();
         if (module is null) return;
         foreach (var c in module.Columns)
         {
@@ -1204,20 +1209,12 @@ public sealed partial class MainWindow : Window
             }
             if (module is PlayersModule && c.Title == "Professionalism")
             {
-                var header = new Button
-                {
-                    Content = Loc.S(c.Title),
-                    Padding = new Thickness(4, 0),
-                    Background = Avalonia.Media.Brushes.Transparent,
-                    BorderThickness = new Thickness(0),
-                    HorizontalAlignment = HorizontalAlignment.Stretch,
-                };
-                header.Click += (_, _) => SelectPlayerSort(PlayerSortKey.Professionalism);
+                var header = CreatePlayerSortHeader(c.Title, PlayerSortKey.Professionalism);
                 grid.Columns.Add(new DataGridTemplateColumn
                 {
                     Header = header,
-                    Width = new DataGridLength(96),
-                    MinWidth = 86,
+                    Width = new DataGridLength(152),
+                    MinWidth = 148,
                     CellStyleClasses = { "numeric" },
                     CellTemplate = new FuncDataTemplate<PlayerRecord>((p, _) => new TextBlock
                     {
@@ -1225,6 +1222,56 @@ public sealed partial class MainWindow : Window
                         HorizontalAlignment = HorizontalAlignment.Right,
                         VerticalAlignment = VerticalAlignment.Center,
                         Margin = new Thickness(8, 0),
+                    }),
+                    CanUserSort = false,
+                });
+                continue;
+            }
+            if (module is PlayersModule && c.Title is "Height" or "Pace" or "Stamina" or "Acceleration" or "Jumping Reach")
+            {
+                PlayerAttribute? metricAttribute = c.Title switch
+                {
+                    "Pace" => PlayerAttribute.Pace,
+                    "Stamina" => PlayerAttribute.Stamina,
+                    "Acceleration" => PlayerAttribute.Acceleration,
+                    "Jumping Reach" => PlayerAttribute.JumpingReach,
+                    _ => null,
+                };
+                double metricWidth = c.Title switch
+                {
+                    "Height" => 84,
+                    "Pace" => 72,
+                    "Stamina" => 92,
+                    "Acceleration" => 124,
+                    _ => 144,
+                };
+                var header = CreatePlayerSortHeader(c.Title,
+                    metricAttribute is not null ? PlayerSortKey.Attribute : PlayerSortKey.Height, metricAttribute);
+                grid.Columns.Add(new DataGridTemplateColumn
+                {
+                    Header = header,
+                    Width = new DataGridLength(metricWidth),
+                    MinWidth = metricWidth,
+                    CellStyleClasses = { "numeric" },
+                    CellTemplate = new FuncDataTemplate<PlayerRecord>((p, _) =>
+                    {
+                        if (p is null) return null;
+                        int value = c.Title switch
+                        {
+                            "Height" => p.Height,
+                            "Pace" => p.Attribute(PlayerAttribute.Pace),
+                            "Stamina" => p.Attribute(PlayerAttribute.Stamina),
+                            "Acceleration" => p.Attribute(PlayerAttribute.Acceleration),
+                            "Jumping Reach" => p.Attribute(PlayerAttribute.JumpingReach),
+                            _ => 0,
+                        };
+                        return new TextBlock
+                        {
+                            Text = value.ToString(Inv),
+                            HorizontalAlignment = HorizontalAlignment.Right,
+                            VerticalAlignment = VerticalAlignment.Center,
+                            Margin = new Thickness(8, 0),
+                        };
                     }),
                     CanUserSort = false,
                 });
@@ -1254,7 +1301,7 @@ public sealed partial class MainWindow : Window
                 "Age" => new DataGridLength(48),
                 "CA" => new DataGridLength(48),
                 "PA" => new DataGridLength(48),
-                "Professionalism" => new DataGridLength(96),
+                "Professionalism" => new DataGridLength(152),
                 "Position" => new DataGridLength(0.9, DataGridLengthUnitType.Star),
                 "Club" => new DataGridLength(1.1, DataGridLengthUnitType.Star),
                 "Nationality" => new DataGridLength(0.9, DataGridLengthUnitType.Star),
@@ -1268,7 +1315,7 @@ public sealed partial class MainWindow : Window
                 "Position" or "Nationality" => 95,
                 "Asking Price" => 90,
                 "Age" or "CA" or "PA" => 42,
-                "Professionalism" => 86,
+                "Professionalism" => 148,
                 _ => 50,
             };
             var col = new DataGridTextColumn
@@ -1281,16 +1328,7 @@ public sealed partial class MainWindow : Window
             };
             if (module is PlayersModule && c.Title == "Asking Price")
             {
-                var priceHeader = new Button
-                {
-                    Content = Loc.S(c.Title),
-                    Padding = new Thickness(4, 0),
-                    Background = Avalonia.Media.Brushes.Transparent,
-                    BorderThickness = new Thickness(0),
-                    HorizontalAlignment = HorizontalAlignment.Stretch,
-                };
-                priceHeader.Click += (_, _) => SelectPlayerSort(PlayerSortKey.AskingPrice);
-                col.Header = priceHeader;
+                col.Header = CreatePlayerSortHeader(c.Title, PlayerSortKey.AskingPrice);
                 col.CanUserSort = false;
             }
             if (c.Title is "Age" or "CA" or "PA" or "Asking Price") col.CellStyleClasses.Add("numeric");
@@ -1362,6 +1400,58 @@ public sealed partial class MainWindow : Window
             {
                 ["MCA"] = p => McaCalculator.IsGoalkeeper(p) ? null : ScoutingMetrics.McaRounded(p),
             });
+        RefreshSortHeaderIndicators();
+    }
+
+    Button CreatePlayerSortHeader(string title, PlayerSortKey key, PlayerAttribute? attribute = null)
+    {
+        var arrow = new TextBlock
+        {
+            Width = 12,
+            TextAlignment = TextAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Foreground = UiKit.TextSecondary,
+            FontSize = 11,
+        };
+        var titleText = new TextBlock
+        {
+            Text = Loc.S(title),
+            VerticalAlignment = VerticalAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            Foreground = UiKit.TextSecondary,
+            FontWeight = FontWeight.Normal,
+            FontSize = 13,
+        };
+        var content = new Grid { ColumnDefinitions = new ColumnDefinitions("*,12") };
+        content.Children.Add(titleText);
+        Grid.SetColumn(arrow, 1);
+        content.Children.Add(arrow);
+        var header = new Button
+        {
+            Content = content,
+            Padding = new Thickness(4, 0),
+            Background = Avalonia.Media.Brushes.Transparent,
+            BorderThickness = new Thickness(0),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            VerticalContentAlignment = VerticalAlignment.Center,
+            Foreground = UiKit.TextSecondary,
+            FontWeight = FontWeight.Normal,
+            FontSize = 13,
+        };
+        ToolTip.SetTip(header, Loc.S(title));
+        header.Click += (_, _) => SelectPlayerSort(key, attribute);
+        sortHeaderIndicators.Add((arrow, key, attribute));
+        return header;
+    }
+
+    void RefreshSortHeaderIndicators()
+    {
+        var selected = sortCombo.SelectedItem as SortOption;
+        foreach (var (arrow, key, attribute) in sortHeaderIndicators)
+            arrow.Text = selected?.Key == key && selected.Attribute == attribute
+                ? sortDescending ? "↓" : "↑"
+                : "";
     }
 
     Button CreateCopyNameButton(Func<string> getName, double size = 26)
@@ -1462,15 +1552,16 @@ public sealed partial class MainWindow : Window
     IReadOnlyList<PlayerRecord> FilterByRelationships(IReadOnlyList<PlayerRecord> rows) =>
         RelationFilter.Find(rows, activeRelationships, new PlayerStatusReader(backend.Session.Memory, backend.Session.Profile, backend.Session.ModuleBase));
 
-    void SelectPlayerSort(PlayerSortKey key)
+    void SelectPlayerSort(PlayerSortKey key, PlayerAttribute? attribute = null)
     {
-        var option = sortCombo.ItemsSource?.OfType<SortOption>().FirstOrDefault(o => o.Key == key);
+        var option = sortCombo.ItemsSource?.OfType<SortOption>().FirstOrDefault(o => o.Key == key && o.Attribute == attribute);
         if (option is null) return;
         if (Equals(sortCombo.SelectedItem, option))
         {
             grid.CollectionView?.SortDescriptions.Clear();
             sortDescending = !sortDescending;
             sortDirButton.Content = sortDescending ? "↓" : "↑";
+            RefreshSortHeaderIndicators();
             Filter();
         }
         else sortCombo.SelectedItem = option;

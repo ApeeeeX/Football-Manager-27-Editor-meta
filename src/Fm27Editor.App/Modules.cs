@@ -82,6 +82,7 @@ public enum PlayerSortKey
 {
     CurrentAbility,
     PotentialAbility,
+    Height,
     Rca,
     BestRoleScore,
     RoleScore,
@@ -275,6 +276,11 @@ public sealed class PlayersModule : IEditorModule
         new("PA", "PotentialAbility"),
         new("Professionalism", "Professionalism"),
         new("Position", "PositionSummary"),
+        new("Height", "Height"),
+        new("Pace", "Pace"),
+        new("Stamina", "Stamina"),
+        new("Acceleration", "Acceleration"),
+        new("Jumping Reach", "JumpingReach"),
         new("Club", "ClubName"),
         new("Nationality", "NationalityName"),
         new("Asking Price", "DisplayAskingPrice")
@@ -460,6 +466,7 @@ public sealed class PlayersModule : IEditorModule
         {
             PlayerSortKey.CurrentAbility => OrderNum(filtered, p => (int)p.CurrentAbility, sort.Descending),
             PlayerSortKey.PotentialAbility => OrderNum(filtered, p => (int)p.PotentialAbility, sort.Descending),
+            PlayerSortKey.Height => OrderNum(filtered, p => p.Height, sort.Descending),
             PlayerSortKey.AskingPrice => sort.Descending
                 ? filtered.OrderBy(p => p.DisplayAskingPrice is null ? 1 : 0).ThenByDescending(p => p.DisplayAskingPrice)
                 : filtered.OrderBy(p => p.DisplayAskingPrice is null ? 1 : 0).ThenBy(p => p.DisplayAskingPrice),
