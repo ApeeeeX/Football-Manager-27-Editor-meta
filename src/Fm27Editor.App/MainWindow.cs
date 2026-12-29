@@ -371,6 +371,7 @@ public sealed partial class MainWindow : Window
         {
             new(PlayerSortKey.CurrentAbility, "Sort: CA", null, true),
             new(PlayerSortKey.PotentialAbility, "Sort: PA", null, true),
+            new(PlayerSortKey.Professionalism, "Professionalism", null, true),
             new(PlayerSortKey.AskingPrice, "Sort: Asking Price", null, true),
             // Suspended pending FM27 oracle calibration: RCA / role sort options.
             new(PlayerSortKey.Personality, "Sort: Personality", null, false),
@@ -739,21 +740,124 @@ public sealed partial class MainWindow : Window
     {
         attrChipsPanel.Children.Clear();
 
-        void AddChip(string text, Action onRemove)
+        void AddChip(string text, Action onRemove, int? editableValue = null, Action<int>? onEditValue = null,
+            int? editableMaxValue = null, Action<int>? onEditMaxValue = null)
         {
-            var chip = new Button
+            Control chipLabel;
+            if (onEditValue is not null)
             {
-                Content = $"{text}  ×",
-                Classes = { "chip" },
-                Margin = new Thickness(0, 0, 6, 4)
+                var parts = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 0 };
+                void AddNumber(string shown, int? current, Action<int> apply)
+                {
+                    var valueLabel = new TextBlock { Text = shown, VerticalAlignment = VerticalAlignment.Center };
+                    var hitArea = new Border
+                    {
+                        Child = valueLabel,
+                        Padding = new Thickness(current is null ? 7 : 2, 1),
+                        Background = Avalonia.Media.Brushes.Transparent,
+                        Cursor = new Cursor(StandardCursorType.Ibeam),
+                    };
+                    ToolTip.SetTip(hitArea, Loc.S("Double-click to edit value"));
+                    hitArea.PointerPressed += (_, e) =>
+                    {
+                        if (e.ClickCount < 2 && current is not null) return;
+                        e.Handled = true;
+                        string initial = current?.ToString(CultureInfo.InvariantCulture) ?? "";
+                        var edit = new TextBox
+                        {
+                            Text = initial,
+                            Watermark = initial.Length == 0 ? "…" : null,
+                            Width = Math.Max(34, Math.Max(1, initial.Length) * 10 + 12),
+                            MinWidth = 34,
+                            Padding = new Thickness(2, 0),
+                            VerticalAlignment = VerticalAlignment.Center,
+                        };
+                        int insertAt = parts.Children.IndexOf(hitArea);
+                        parts.Children[insertAt] = edit;
+                        bool completed = false;
+                        void Finish(bool applyValue)
+                        {
+                            if (completed) return;
+                            completed = true;
+                            if (applyValue && int.TryParse(edit.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed))
+                            {
+                                apply(parsed);
+                                activePresetName = null;
+                                RefreshQuickPresetCombo();
+                                Filter();
+                            }
+                            RenderAttrChips();
+                        }
+                        edit.KeyDown += (_, keyEvent) =>
+                        {
+                            if (keyEvent.Key == Key.Enter) { keyEvent.Handled = true; Finish(true); }
+                            else if (keyEvent.Key == Key.Escape) { keyEvent.Handled = true; Finish(false); }
+                        };
+                        edit.LostFocus += (_, _) => Finish(true);
+                        Dispatcher.UIThread.Post(() => { edit.Focus(); edit.SelectAll(); });
+                    };
+                    parts.Children.Add(hitArea);
+                }
+
+                int firstAt = editableValue is { } firstValue
+                    ? text.IndexOf(firstValue.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal)
+                    : text.IndexOf('…');
+                if (firstAt < 0) firstAt = text.Length;
+                if (firstAt > 0) parts.Children.Add(new TextBlock { Text = text[..firstAt], VerticalAlignment = VerticalAlignment.Center });
+                AddNumber(editableValue?.ToString(CultureInfo.InvariantCulture) ?? "…", editableValue, onEditValue);
+                int consumed = firstAt + (editableValue?.ToString(CultureInfo.InvariantCulture).Length ?? 1);
+                if (onEditMaxValue is not null)
+                {
+                    int separator = text.IndexOf('–', consumed);
+                    if (separator >= consumed) parts.Children.Add(new TextBlock { Text = text[consumed..(separator + 1)], VerticalAlignment = VerticalAlignment.Center });
+                    string maxShown = editableMaxValue?.ToString(CultureInfo.InvariantCulture) ?? "…";
+                    AddNumber(maxShown, editableMaxValue, onEditMaxValue);
+                    int maxAt = editableMaxValue is { } maxValue
+                        ? text.IndexOf(maxValue.ToString(CultureInfo.InvariantCulture), Math.Max(consumed, separator + 1), StringComparison.Ordinal)
+                        : text.LastIndexOf('…');
+                    int suffixAt = maxAt < 0 ? text.Length : maxAt + maxShown.Length;
+                    if (suffixAt < text.Length) parts.Children.Add(new TextBlock { Text = text[suffixAt..], VerticalAlignment = VerticalAlignment.Center });
+                }
+                else if (consumed < text.Length)
+                    parts.Children.Add(new TextBlock { Text = text[consumed..], VerticalAlignment = VerticalAlignment.Center });
+                chipLabel = parts;
+            }
+            else
+                chipLabel = new TextBlock { Text = text, VerticalAlignment = VerticalAlignment.Center };
+            var remove = new Button
+            {
+                Content = "×",
+                Padding = new Thickness(4, 0),
+                Margin = new Thickness(6, 0, 0, 0),
+                Background = Avalonia.Media.Brushes.Transparent,
+                BorderThickness = new Thickness(0),
+                Foreground = UiKit.TextPrimary,
+                VerticalAlignment = VerticalAlignment.Center,
             };
-            chip.Click += (_, _) =>
+            ToolTip.SetTip(remove, Loc.S("Remove filter"));
+            remove.Click += (_, _) =>
             {
                 onRemove();
                 activePresetName = null;
                 RefreshQuickPresetCombo();
                 RenderAttrChips();
                 Filter();
+            };
+            var content = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 0,
+                Children = { chipLabel, remove },
+            };
+            var chip = new Border
+            {
+                Background = UiKit.AccentSoft,
+                BorderBrush = UiKit.Accent,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(3),
+                Padding = new Thickness(8, 0),
+                Margin = new Thickness(0, 0, 6, 4),
+                Child = content,
             };
             attrChipsPanel.Children.Add(chip);
         }
@@ -777,42 +881,37 @@ public sealed partial class MainWindow : Window
 
         if (activeMinAge is not null || activeMaxAge is not null)
         {
-            var label = (activeMinAge, activeMaxAge) switch
-            {
-                ({ } min, { } max) => $"{Loc.S("Age")} {min}–{max}",
-                ({ } min, null) => $"{Loc.S("Age")} >= {min}",
-                (null, { } max) => $"{Loc.S("Age")} <= {max}",
-                _ => Loc.S("Age")
-            };
-            AddChip(label, () => { activeMinAge = null; activeMaxAge = null; });
+            AddChip($"{Loc.S("Age")} {activeMinAge?.ToString() ?? "…"}–{activeMaxAge?.ToString() ?? "…"}",
+                () => { activeMinAge = null; activeMaxAge = null; },
+                activeMinAge, value => activeMinAge = Math.Clamp(value, 0, 100),
+                activeMaxAge, value => activeMaxAge = Math.Clamp(value, 0, 100));
         }
 
         if (activeMinCa is not null || activeMaxCa is not null)
         {
-            var label = (activeMinCa, activeMaxCa) switch
-            {
-                ({ } min, { } max) => $"{Loc.S("CA")} {min}–{max}",
-                ({ } min, null) => $"{Loc.S("CA")} >= {min}",
-                (null, { } max) => $"{Loc.S("CA")} <= {max}",
-                _ => Loc.S("CA")
-            };
-            AddChip(label, () => { activeMinCa = null; activeMaxCa = null; });
+            AddChip($"{Loc.S("CA")} {activeMinCa?.ToString() ?? "…"}–{activeMaxCa?.ToString() ?? "…"}",
+                () => { activeMinCa = null; activeMaxCa = null; },
+                activeMinCa, value => activeMinCa = Math.Clamp(value, 1, 200),
+                activeMaxCa, value => activeMaxCa = Math.Clamp(value, 1, 200));
         }
 
         if (activeMinPa is not null || activeMaxPa is not null)
         {
-            var label = (activeMinPa, activeMaxPa) switch
-            {
-                ({ } min, { } max) => $"{Loc.S("PA")} {min}–{max}",
-                ({ } min, null) => $"{Loc.S("PA")} >= {min}",
-                (null, { } max) => $"{Loc.S("PA")} <= {max}",
-                _ => Loc.S("PA")
-            };
-            AddChip(label, () => { activeMinPa = null; activeMaxPa = null; });
+            AddChip($"{Loc.S("PA")} {activeMinPa?.ToString() ?? "…"}–{activeMaxPa?.ToString() ?? "…"}",
+                () => { activeMinPa = null; activeMaxPa = null; },
+                activeMinPa, value => activeMinPa = Math.Clamp(value, 1, 200),
+                activeMaxPa, value => activeMaxPa = Math.Clamp(value, 1, 200));
         }
 
         foreach (var (key, range) in activeNumericRanges.ToArray())
-            AddChip($"{Loc.S(key)} {range.Min?.ToString() ?? "…"}–{range.Max?.ToString() ?? "…"}", () => activeNumericRanges.Remove(key));
+        {
+            string keyLabel = key.StartsWith("Personality:", StringComparison.Ordinal) ? Loc.S(key[12..]) : Loc.S(key);
+            AddChip($"{keyLabel} {range.Min?.ToString() ?? "…"}–{range.Max?.ToString() ?? "…"}", () => activeNumericRanges.Remove(key),
+                range.Min is >= int.MinValue and <= int.MaxValue ? (int)range.Min.Value : null,
+                value => activeNumericRanges[key] = range with { Min = value },
+                range.Max is >= int.MinValue and <= int.MaxValue ? (int)range.Max.Value : null,
+                value => activeNumericRanges[key] = range with { Max = value });
+        }
         if (activeRoleCode is not null || activeMinRoleScore is not null)
         {
             string roleLabel = (activeRoleCode, activeMinRoleScore) switch
@@ -836,18 +935,29 @@ public sealed partial class MainWindow : Window
                 string text = pr.Max is not null && pr.Max < 20
                     ? Loc.F("Pos: {0} {1}–{2}", shortPos, pr.Min ?? 1, pr.Max)
                     : Loc.F("Pos: {0} >= {1}", shortPos, pr.Min ?? activePosMinRating);
-                AddChip(text, () => { activePositions.Remove(pos); activePositionThresholds.Remove(pos); activePositionRanges.Remove(pos); });
+                AddChip(text, () => { activePositions.Remove(pos); activePositionThresholds.Remove(pos); activePositionRanges.Remove(pos); },
+                    pr.Min is { } posMin && posMin is >= int.MinValue and <= int.MaxValue ? (int)posMin : null,
+                    value => activePositionRanges[pos] = pr with { Min = value },
+                    pr.Max is { } posMaxValue ? (int)posMaxValue : null,
+                    value => activePositionRanges[pos] = pr with { Max = value });
             }
             else
             {
-                AddChip(Loc.F("Pos: {0} >= {1}", shortPos, activePositionThresholds.GetValueOrDefault(pos, activePosMinRating)), () => { activePositions.Remove(pos); activePositionThresholds.Remove(pos); activePositionRanges.Remove(pos); });
+                AddChip(Loc.F("Pos: {0} >= {1}", shortPos, activePositionThresholds.GetValueOrDefault(pos, activePosMinRating)),
+                    () => { activePositions.Remove(pos); activePositionThresholds.Remove(pos); activePositionRanges.Remove(pos); },
+                    activePositionThresholds.GetValueOrDefault(pos, activePosMinRating), value => activePositionThresholds[pos] = Math.Clamp(value, 1, 20));
             }
         }
 
         foreach (var threshold in activeAttrThresholds.ToArray())
         {
             var label = Loc.Attribute(PlayerFields.All.First(f => f.Id == threshold.Attribute.ToString()).Label);
-            AddChip($"{label} >= {threshold.MinValue}", () => activeAttrThresholds.RemoveAll(t => t.Attribute == threshold.Attribute));
+            AddChip($"{label} >= {threshold.MinValue}", () => activeAttrThresholds.RemoveAll(t => t.Attribute == threshold.Attribute),
+                threshold.MinValue, value =>
+                {
+                    int index = activeAttrThresholds.FindIndex(t => t.Attribute == threshold.Attribute);
+                    if (index >= 0) activeAttrThresholds[index] = activeAttrThresholds[index] with { MinValue = Math.Clamp(value, 1, 20) };
+                });
         }
 
         int count = attrChipsPanel.Children.Count;
@@ -1092,6 +1202,34 @@ public sealed partial class MainWindow : Window
                 });
                 continue;
             }
+            if (module is PlayersModule && c.Title == "Professionalism")
+            {
+                var header = new Button
+                {
+                    Content = Loc.S(c.Title),
+                    Padding = new Thickness(4, 0),
+                    Background = Avalonia.Media.Brushes.Transparent,
+                    BorderThickness = new Thickness(0),
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
+                };
+                header.Click += (_, _) => SelectPlayerSort(PlayerSortKey.Professionalism);
+                grid.Columns.Add(new DataGridTemplateColumn
+                {
+                    Header = header,
+                    Width = new DataGridLength(96),
+                    MinWidth = 86,
+                    CellStyleClasses = { "numeric" },
+                    CellTemplate = new FuncDataTemplate<PlayerRecord>((p, _) => new TextBlock
+                    {
+                        Text = p is null ? "" : p.PersonalityValue(PersonalityAttribute.Professionalism).ToString(Inv),
+                        HorizontalAlignment = HorizontalAlignment.Right,
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Margin = new Thickness(8, 0),
+                    }),
+                    CanUserSort = false,
+                });
+                continue;
+            }
             if (module is PlayersModule && c.Title == "CA" && metaToggle.IsChecked == true)
             {
                 grid.Columns.Add(new DataGridTemplateColumn
@@ -1116,6 +1254,7 @@ public sealed partial class MainWindow : Window
                 "Age" => new DataGridLength(48),
                 "CA" => new DataGridLength(48),
                 "PA" => new DataGridLength(48),
+                "Professionalism" => new DataGridLength(96),
                 "Position" => new DataGridLength(0.9, DataGridLengthUnitType.Star),
                 "Club" => new DataGridLength(1.1, DataGridLengthUnitType.Star),
                 "Nationality" => new DataGridLength(0.9, DataGridLengthUnitType.Star),
@@ -1129,6 +1268,7 @@ public sealed partial class MainWindow : Window
                 "Position" or "Nationality" => 95,
                 "Asking Price" => 90,
                 "Age" or "CA" or "PA" => 42,
+                "Professionalism" => 86,
                 _ => 50,
             };
             var col = new DataGridTextColumn
@@ -1149,19 +1289,7 @@ public sealed partial class MainWindow : Window
                     BorderThickness = new Thickness(0),
                     HorizontalAlignment = HorizontalAlignment.Stretch,
                 };
-                priceHeader.Click += (_, _) =>
-                {
-                    var option = sortCombo.ItemsSource?.OfType<SortOption>().FirstOrDefault(o => o.Key == PlayerSortKey.AskingPrice);
-                    if (option is null) return;
-                    if (Equals(sortCombo.SelectedItem, option))
-                    {
-                        grid.CollectionView?.SortDescriptions.Clear();
-                        sortDescending = !sortDescending;
-                        sortDirButton.Content = sortDescending ? "↓" : "↑";
-                        Filter();
-                    }
-                    else sortCombo.SelectedItem = option;
-                };
+                priceHeader.Click += (_, _) => SelectPlayerSort(PlayerSortKey.AskingPrice);
                 col.Header = priceHeader;
                 col.CanUserSort = false;
             }
@@ -1333,6 +1461,20 @@ public sealed partial class MainWindow : Window
 
     IReadOnlyList<PlayerRecord> FilterByRelationships(IReadOnlyList<PlayerRecord> rows) =>
         RelationFilter.Find(rows, activeRelationships, new PlayerStatusReader(backend.Session.Memory, backend.Session.Profile, backend.Session.ModuleBase));
+
+    void SelectPlayerSort(PlayerSortKey key)
+    {
+        var option = sortCombo.ItemsSource?.OfType<SortOption>().FirstOrDefault(o => o.Key == key);
+        if (option is null) return;
+        if (Equals(sortCombo.SelectedItem, option))
+        {
+            grid.CollectionView?.SortDescriptions.Clear();
+            sortDescending = !sortDescending;
+            sortDirButton.Content = sortDescending ? "↓" : "↑";
+            Filter();
+        }
+        else sortCombo.SelectedItem = option;
+    }
 
     void Filter() => _ = FilterInternal(reportStatus: true);
 

@@ -91,6 +91,9 @@ public sealed partial class AttributeFilterDialog : Window
     PlayerPosition selectedPosition = PlayerPosition.Striker;
     readonly Dictionary<PlayerPosition, Button> positionDots = [];
     readonly Dictionary<string, (TextBox Min, TextBox Max)> rangeInputs = [];
+    readonly TextBox professionalismMinBox = new() { Width = 62, Watermark = Loc.S("Min"), HorizontalContentAlignment = HorizontalAlignment.Right };
+    readonly TextBox professionalismMaxBox = new() { Width = 62, Watermark = Loc.S("Max"), HorizontalContentAlignment = HorizontalAlignment.Right };
+    bool syncingProfessionalismInputs;
     readonly Dictionary<string, ComboBox> choiceInputs = [];
     readonly Dictionary<short, (ComboBox Presence, TextBox Min, TextBox Max)> clauseInputs = [];
     static readonly string[] ClausePresenceOptions = ["Any", "Yes", "No"];
@@ -2033,6 +2036,11 @@ public sealed partial class AttributeFilterDialog : Window
             var min = new TextBox { Width = 62, Watermark = Loc.S("Min"), Text = range?.Min?.ToString() ?? "", HorizontalContentAlignment = HorizontalAlignment.Right };
             var max = new TextBox { Width = 62, Watermark = Loc.S("Max"), Text = range?.Max?.ToString() ?? "", HorizontalContentAlignment = HorizontalAlignment.Right, Margin = new Thickness(4, 0, 0, 0) };
             rangeInputs[key] = (min, max);
+            if (attribute == PersonalityAttribute.Professionalism)
+            {
+                min.TextChanged += (_, _) => SyncProfessionalismRange(min, max);
+                max.TextChanged += (_, _) => SyncProfessionalismRange(min, max);
+            }
             var row = new DockPanel { MinHeight = 25 };
             DockPanel.SetDock(max, Dock.Right); row.Children.Add(max);
             DockPanel.SetDock(min, Dock.Right); row.Children.Add(min);

@@ -1,3 +1,4 @@
+using System.Globalization;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Shapes;
@@ -22,6 +23,7 @@ public sealed partial class AttributeFilterDialog
     bool updatingFmRatings;
     bool updatingFmAttributeRatings;
     TabControl? fmTabs;
+    SectionNav? fmAttributeSections;
     readonly List<(string Name, Control Page, Func<bool> Active)> fmPages = [];
 
     DockPanel BuildFmLikePlayerSearch()
@@ -87,6 +89,16 @@ public sealed partial class AttributeFilterDialog
         ability.Children.Add(Field("CA", Range(minCaBox, maxCaBox)));
         ability.Children.Add(Field("PA", Range(minPaBox, maxPaBox)));
         if (showMca) ability.Children.Add(Field("MCA", Range(minMcaBox, maxMcaBox)));
+        string professionalismKey = $"Personality:{PersonalityAttribute.Professionalism}";
+        var professionalismRange = initialRanges.GetValueOrDefault(professionalismKey);
+        professionalismMinBox.Text = professionalismRange?.Min?.ToString() ?? "";
+        professionalismMaxBox.Text = professionalismRange?.Max?.ToString() ?? "";
+        Limit(professionalismMinBox, 1, 20);
+        Limit(professionalismMaxBox, 1, 20);
+        rangeInputs[professionalismKey] = (professionalismMinBox, professionalismMaxBox);
+        professionalismMinBox.TextChanged += (_, _) => SyncProfessionalismRange(professionalismMinBox, professionalismMaxBox);
+        professionalismMaxBox.TextChanged += (_, _) => SyncProfessionalismRange(professionalismMinBox, professionalismMaxBox);
+        ability.Children.Add(Field("Professionalism", Range(professionalismMinBox, professionalismMaxBox)));
         age.Children.Add(ability);
         var contract = new StackPanel { Spacing = 5 };
         contract.Children.Add(Field("Contract status", contractStatusCombo));
@@ -203,6 +215,27 @@ public sealed partial class AttributeFilterDialog
             }
             attributeMenu.Items.Add(groupItem);
         }
+        var personalityGroup = new MenuItem { Header = Loc.S("Personality") };
+        foreach (var attribute in Enum.GetValues<PersonalityAttribute>())
+        {
+            string key = $"Personality:{attribute}";
+            var item = new MenuItem { Header = Loc.S(attribute.ToString()) };
+            item.Click += (_, _) =>
+            {
+                if (rangeInputs.TryGetValue(key, out var boxes))
+                {
+                    if (string.IsNullOrWhiteSpace(boxes.Min.Text) && string.IsNullOrWhiteSpace(boxes.Max.Text))
+                    {
+                        boxes.Min.Text = "1";
+                        boxes.Max.Text = "20";
+                    }
+                    RefreshFmConditions();
+                    UpdateSummary();
+                }
+            };
+            personalityGroup.Items.Add(item);
+        }
+        attributeMenu.Items.Add(personalityGroup);
         addAttribute.Flyout = attributeMenu;
         var tools = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, HorizontalAlignment = HorizontalAlignment.Right, Children = { addAttribute, add } };
         var panel = new StackPanel { Spacing = 6, Children = { header, new Border { Height = 1, Background = UiKit.BorderSubtle }, tools, fmConditionList, fmEditorPanel } };
@@ -211,20 +244,38 @@ public sealed partial class AttributeFilterDialog
             BorderBrush = UiKit.BorderSubtle, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(5),
             Padding = new Thickness(12, 8), Child = new ScrollViewer { Content = panel },
         };
+        fmAttributeSections = new SectionNav(
+        [
+            ("Technical/Gk", AttributePair("Technical", "Goalkeeping")),
+            ("Mental Attributes", AttributePair("Mental", "Personality")),
+            ("Physical/Hidden", AttributePair("Physical", "Hidden")),
+        ]);
         fmTabs = new TabControl
         {
             ItemsSource = new[]
             {
                 new TabItem { Header = Loc.S("Search criteria"), Content = criteria },
-                new TabItem { Header = Loc.S("Attributes"), Content = SideSections(
-                    ("Technical/Gk", AttributePair("Technical", "Goalkeeping")),
-                    ("Mental Attributes", AttributePair("Mental", "Personality")),
-                    ("Physical/Hidden", AttributePair("Physical", "Hidden"))) },
+                new TabItem { Header = Loc.S("Attributes"), Content = fmAttributeSections },
             },
         };
         root.Children.Add(fmTabs);
         RefreshFmConditions();
         return root;
+    }
+
+    void SyncProfessionalismRange(TextBox sourceMin, TextBox sourceMax)
+    {
+        if (syncingProfessionalismInputs) return;
+        syncingProfessionalismInputs = true;
+        if (!ReferenceEquals(sourceMin, professionalismMinBox)) professionalismMinBox.Text = sourceMin.Text;
+        if (!ReferenceEquals(sourceMax, professionalismMaxBox)) professionalismMaxBox.Text = sourceMax.Text;
+        if (rangeInputs.TryGetValue($"Personality:{PersonalityAttribute.Professionalism}", out var current))
+        {
+            if (!ReferenceEquals(current.Min, sourceMin)) current.Min.Text = sourceMin.Text;
+            if (!ReferenceEquals(current.Max, sourceMax)) current.Max.Text = sourceMax.Text;
+        }
+        syncingProfessionalismInputs = false;
+        UpdateSummary();
     }
 
     void EditFmCondition(int index)
@@ -329,10 +380,17 @@ public sealed partial class AttributeFilterDialog
                     else if (key.StartsWith("Range:", StringComparison.Ordinal))
                     {
                         string rangeKey = key[6..];
-                        label = rangeKey;
+                        bool personalityRange = rangeKey.StartsWith("Personality:", StringComparison.Ordinal);
+                        label = personalityRange ? rangeKey[12..] : rangeKey;
                         var range = f.NumericRanges[rangeKey];
                         value = $"{FormatFmRange(range.Min, range.Max)}";
-                        edit = () => { if (rangeKey == "MCA") FocusFmControl(minMcaBox);
+                        edit = () => { if (personalityRange)
+                            {
+                                fmTabs!.SelectedIndex = 1;
+                                fmAttributeSections?.Select("Mental Attributes");
+                                if (rangeInputs.TryGetValue(rangeKey, out var personalityBoxes)) FocusFmControl(personalityBoxes.Min);
+                            }
+                            else if (rangeKey == "MCA") FocusFmControl(minMcaBox);
                             else { EditFmCondition(3); if (rangeInputs.TryGetValue(rangeKey, out var boxes)) FocusFmControl(boxes.Min); } };
                         remove = () => { if (rangeInputs.TryGetValue(rangeKey, out var boxes)) { boxes.Min.Text = ""; boxes.Max.Text = ""; } };
                     }
@@ -454,9 +512,50 @@ public sealed partial class AttributeFilterDialog
             }
             else
             {
-                var button = new Button { Content = value };
-                button.Click += (_, _) => edit();
-                valueControl = button;
+                if (key.StartsWith("Range:Personality:", StringComparison.Ordinal))
+                {
+                    string rangeKey = key[6..];
+                    var range = f.NumericRanges[rangeKey];
+                    if (!rangeInputs.TryGetValue(rangeKey, out var boxes)) continue;
+                    bool syncing = false;
+                    var minimum = new NumericUpDown
+                    {
+                        Minimum = 1, Maximum = 20, Increment = 1, Width = 62, ShowButtonSpinner = false,
+                        HorizontalContentAlignment = HorizontalAlignment.Right, Value = range.Min ?? 1, FormatString = "0",
+                    };
+                    var maximum = new NumericUpDown
+                    {
+                        Minimum = 1, Maximum = 20, Increment = 1, Width = 62, ShowButtonSpinner = false,
+                        HorizontalContentAlignment = HorizontalAlignment.Right, Value = range.Max ?? 20, FormatString = "0",
+                    };
+                    void StorePersonalityRange()
+                    {
+                        if (syncing) return;
+                        int min = Math.Clamp((int)(minimum.Value ?? 1), 1, 20);
+                        int max = Math.Clamp((int)(maximum.Value ?? 20), 1, 20);
+                        if (min > max) max = min;
+                        syncing = true;
+                        minimum.Value = min;
+                        maximum.Value = max;
+                        boxes.Min.Text = min.ToString(CultureInfo.InvariantCulture);
+                        boxes.Max.Text = max.ToString(CultureInfo.InvariantCulture);
+                        syncing = false;
+                        UpdateSummary();
+                    }
+                    minimum.ValueChanged += (_, _) => StorePersonalityRange();
+                    maximum.ValueChanged += (_, _) => StorePersonalityRange();
+                    valueControl = new StackPanel
+                    {
+                        Orientation = Orientation.Horizontal, Spacing = 5, VerticalAlignment = VerticalAlignment.Center,
+                        Children = { minimum, MutedLabel("to"), maximum },
+                    };
+                }
+                else
+                {
+                    var button = new Button { Content = value };
+                    button.Click += (_, _) => edit();
+                    valueControl = button;
+                }
             }
             Grid.SetColumn(valueControl, 2); row.Children.Add(valueControl);
             if (remove is not null)

@@ -59,6 +59,8 @@ public static partial class Loc
         ["View Future Transfers"] = "Xem chuyển nhượng tương lai",
         ["Open"] = "Mở",
         ["Copy Name to Clipboard"] = "Sao chép tên",
+        ["Double-click to edit value"] = "Nhấp đúp để sửa giá trị",
+        ["Remove filter"] = "Xóa bộ lọc",
         ["{0}: applied to {1:N0} staff"] = "{0}: đã áp cho {1:N0} nhân sự",
         ["Search future transfers…"] = "Tìm chuyển nhượng tương lai…",
         ["Selling club"] = "CLB bán",

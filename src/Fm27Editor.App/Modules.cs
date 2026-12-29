@@ -86,6 +86,7 @@ public enum PlayerSortKey
     BestRoleScore,
     RoleScore,
     Personality,
+    Professionalism,
     Age,
     Name,
     Club,
@@ -272,6 +273,7 @@ public sealed class PlayersModule : IEditorModule
         new("Age", "Age"),
         new("CA", "CurrentAbility"),
         new("PA", "PotentialAbility"),
+        new("Professionalism", "Professionalism"),
         new("Position", "PositionSummary"),
         new("Club", "ClubName"),
         new("Nationality", "NationalityName"),
@@ -472,6 +474,7 @@ public sealed class PlayersModule : IEditorModule
                         : filtered.OrderBy(p => RoleScores.Evaluate(role, p)))
                     : OrderNum(filtered, p => (int)p.CurrentAbility, true),
             PlayerSortKey.Personality => OrderText(filtered, p => ScoutingMetrics.Personality(p).Name, sort.Descending),
+            PlayerSortKey.Professionalism => OrderNum(filtered, p => p.PersonalityValue(PersonalityAttribute.Professionalism), sort.Descending),
             PlayerSortKey.Age => OrderNullableNum(filtered, p => p.Age, sort.Descending),
             PlayerSortKey.Name => OrderText(filtered, p => p.DisplayName, sort.Descending),
             PlayerSortKey.Club => OrderNonEmptyText(filtered, p => p.ClubName, sort.Descending),
