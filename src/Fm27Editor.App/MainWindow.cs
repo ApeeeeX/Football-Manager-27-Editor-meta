@@ -898,28 +898,30 @@ public sealed partial class MainWindow : Window
     {
         attrChipsPanel.Children.Clear();
 
-        void AddChip(string text, Action onRemove, int? editableValue = null, Action<int>? onEditValue = null,
-            int? editableMaxValue = null, Action<int>? onEditMaxValue = null)
+        void AddChip(string text, Action onRemove, long? editableValue = null, Action<long?>? onEditValue = null,
+            long? editableMaxValue = null, Action<long?>? onEditMaxValue = null)
         {
             Control chipLabel;
             if (onEditValue is not null)
             {
                 var parts = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 0 };
-                void AddNumber(string shown, int? current, Action<int> apply)
+                void AddNumber(string shown, long? current, Action<long?> apply)
                 {
                     var valueLabel = new TextBlock { Text = shown, VerticalAlignment = VerticalAlignment.Center };
-                    var hitArea = new Border
+                    var hitArea = new Button
                     {
-                        Child = valueLabel,
-                        Padding = new Thickness(current is null ? 7 : 2, 1),
+                        Content = valueLabel,
+                        Padding = new Thickness(current is null ? 7 : 3, 1),
                         Background = Avalonia.Media.Brushes.Transparent,
+                        BorderThickness = new Thickness(0),
+                        MinWidth = current is null ? 28 : 0,
+                        MinHeight = 24,
+                        HorizontalContentAlignment = HorizontalAlignment.Center,
                         Cursor = new Cursor(StandardCursorType.Ibeam),
                     };
-                    ToolTip.SetTip(hitArea, Loc.S("Double-click to edit value"));
-                    hitArea.PointerPressed += (_, e) =>
+                    ToolTip.SetTip(hitArea, Loc.S("Click to edit value"));
+                    hitArea.Click += (_, _) =>
                     {
-                        if (e.ClickCount < 2 && current is not null) return;
-                        e.Handled = true;
                         string initial = current?.ToString(CultureInfo.InvariantCulture) ?? "";
                         var edit = new TextBox
                         {
@@ -937,8 +939,10 @@ public sealed partial class MainWindow : Window
                         {
                             if (completed) return;
                             completed = true;
-                            if (applyValue && int.TryParse(edit.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed))
+                            bool isEmpty = string.IsNullOrWhiteSpace(edit.Text);
+                            if (applyValue && (isEmpty || long.TryParse(edit.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out _)))
                             {
+                                long? parsed = isEmpty ? null : long.Parse(edit.Text, NumberStyles.Integer, CultureInfo.InvariantCulture);
                                 apply(parsed);
                                 activePresetName = null;
                                 RefreshQuickPresetCombo();
@@ -1041,34 +1045,35 @@ public sealed partial class MainWindow : Window
         {
             AddChip($"{Loc.S("Age")} {activeMinAge?.ToString() ?? "…"}–{activeMaxAge?.ToString() ?? "…"}",
                 () => { activeMinAge = null; activeMaxAge = null; },
-                activeMinAge, value => activeMinAge = Math.Clamp(value, 0, 100),
-                activeMaxAge, value => activeMaxAge = Math.Clamp(value, 0, 100));
+                activeMinAge, value => activeMinAge = value is { } parsed ? (int)Math.Clamp(parsed, 0L, 100L) : null,
+                activeMaxAge, value => activeMaxAge = value is { } parsed ? (int)Math.Clamp(parsed, 0L, 100L) : null);
         }
 
         if (activeMinCa is not null || activeMaxCa is not null)
         {
             AddChip($"{Loc.S("CA")} {activeMinCa?.ToString() ?? "…"}–{activeMaxCa?.ToString() ?? "…"}",
                 () => { activeMinCa = null; activeMaxCa = null; },
-                activeMinCa, value => activeMinCa = Math.Clamp(value, 1, 200),
-                activeMaxCa, value => activeMaxCa = Math.Clamp(value, 1, 200));
+                activeMinCa, value => activeMinCa = value is { } parsed ? (int)Math.Clamp(parsed, 1L, 200L) : null,
+                activeMaxCa, value => activeMaxCa = value is { } parsed ? (int)Math.Clamp(parsed, 1L, 200L) : null);
         }
 
         if (activeMinPa is not null || activeMaxPa is not null)
         {
             AddChip($"{Loc.S("PA")} {activeMinPa?.ToString() ?? "…"}–{activeMaxPa?.ToString() ?? "…"}",
                 () => { activeMinPa = null; activeMaxPa = null; },
-                activeMinPa, value => activeMinPa = Math.Clamp(value, 1, 200),
-                activeMaxPa, value => activeMaxPa = Math.Clamp(value, 1, 200));
+                activeMinPa, value => activeMinPa = value is { } parsed ? (int)Math.Clamp(parsed, 1L, 200L) : null,
+                activeMaxPa, value => activeMaxPa = value is { } parsed ? (int)Math.Clamp(parsed, 1L, 200L) : null);
         }
 
         foreach (var (key, range) in activeNumericRanges.ToArray())
         {
             string keyLabel = key.StartsWith("Personality:", StringComparison.Ordinal) ? Loc.S(key[12..]) : Loc.S(key);
+            void SetRange(NumericRange value) { if (value.Min is null && value.Max is null) activeNumericRanges.Remove(key); else activeNumericRanges[key] = value; }
             AddChip($"{keyLabel} {range.Min?.ToString() ?? "…"}–{range.Max?.ToString() ?? "…"}", () => activeNumericRanges.Remove(key),
-                range.Min is >= int.MinValue and <= int.MaxValue ? (int)range.Min.Value : null,
-                value => activeNumericRanges[key] = range with { Min = value },
-                range.Max is >= int.MinValue and <= int.MaxValue ? (int)range.Max.Value : null,
-                value => activeNumericRanges[key] = range with { Max = value });
+                range.Min,
+                value => SetRange(range with { Min = value }),
+                range.Max,
+                value => SetRange(range with { Max = value }));
         }
         if (activeRoleCode is not null || activeMinRoleScore is not null)
         {
@@ -1094,16 +1099,30 @@ public sealed partial class MainWindow : Window
                     ? Loc.F("Pos: {0} {1}–{2}", shortPos, pr.Min ?? 1, pr.Max)
                     : Loc.F("Pos: {0} >= {1}", shortPos, pr.Min ?? activePosMinRating);
                 AddChip(text, () => { activePositions.Remove(pos); activePositionThresholds.Remove(pos); activePositionRanges.Remove(pos); },
-                    pr.Min is { } posMin && posMin is >= int.MinValue and <= int.MaxValue ? (int)posMin : null,
-                    value => activePositionRanges[pos] = pr with { Min = value },
-                    pr.Max is { } posMaxValue ? (int)posMaxValue : null,
-                    value => activePositionRanges[pos] = pr with { Max = value });
+                    pr.Min,
+                    value =>
+                    {
+                        var updated = pr with { Min = value };
+                        if (updated.Min is null && updated.Max is null) { activePositions.Remove(pos); activePositionThresholds.Remove(pos); activePositionRanges.Remove(pos); }
+                        else activePositionRanges[pos] = updated;
+                    },
+                    pr.Max,
+                    value =>
+                    {
+                        var updated = pr with { Max = value };
+                        if (updated.Min is null && updated.Max is null) { activePositions.Remove(pos); activePositionThresholds.Remove(pos); activePositionRanges.Remove(pos); }
+                        else activePositionRanges[pos] = updated;
+                    });
             }
             else
             {
                 AddChip(Loc.F("Pos: {0} >= {1}", shortPos, activePositionThresholds.GetValueOrDefault(pos, activePosMinRating)),
                     () => { activePositions.Remove(pos); activePositionThresholds.Remove(pos); activePositionRanges.Remove(pos); },
-                    activePositionThresholds.GetValueOrDefault(pos, activePosMinRating), value => activePositionThresholds[pos] = Math.Clamp(value, 1, 20));
+                    activePositionThresholds.GetValueOrDefault(pos, activePosMinRating), value =>
+                    {
+                        if (value is { } threshold) activePositionThresholds[pos] = (int)Math.Clamp(threshold, 1L, 20L);
+                        else { activePositions.Remove(pos); activePositionThresholds.Remove(pos); }
+                    });
             }
         }
 
@@ -1114,7 +1133,9 @@ public sealed partial class MainWindow : Window
                 threshold.MinValue, value =>
                 {
                     int index = activeAttrThresholds.FindIndex(t => t.Attribute == threshold.Attribute);
-                    if (index >= 0) activeAttrThresholds[index] = activeAttrThresholds[index] with { MinValue = Math.Clamp(value, 1, 20) };
+                    if (index < 0) return;
+                    if (value is { } minValue) activeAttrThresholds[index] = activeAttrThresholds[index] with { MinValue = (int)Math.Clamp(minValue, 1L, 20L) };
+                    else activeAttrThresholds.RemoveAt(index);
                 });
         }
 

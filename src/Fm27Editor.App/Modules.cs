@@ -313,6 +313,8 @@ public sealed class PlayersModule : IEditorModule
     {
         if (status == ContractStatusFilter.FreePlayer)
             return p.Contract is null;
+        if (status == ContractStatusFilter.Expiring6Months && p.PendingContractAddress != 0)
+            return false;
         if (p.Contract?.Expires is not { } expiry || p.GameDate is not { } today)
             return false;
         return status switch
