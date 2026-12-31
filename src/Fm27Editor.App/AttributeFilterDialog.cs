@@ -426,7 +426,6 @@ public sealed partial class AttributeFilterDialog : Window
         if (fmLike)
         {
             CanResize = true;
-            WindowState = WindowState.Maximized;
         }
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         Background = Brush("#0D0F17");

@@ -138,6 +138,7 @@ public sealed partial class MainWindow : Window
         AutoGenerateColumns = false,
         CanUserResizeColumns = true,
         CanUserSortColumns = true,
+        HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
         SelectionMode = DataGridSelectionMode.Extended,
         GridLinesVisibility = DataGridGridLinesVisibility.Horizontal,
         HorizontalGridLinesBrush = Brush("#1D2130"),
@@ -1369,8 +1370,8 @@ public sealed partial class MainWindow : Window
                 {
                     Header = Loc.S(c.Title),
                     SortMemberPath = c.Binding,
-                    Width = new DataGridLength(1.5, DataGridLengthUnitType.Star),
-                    MinWidth = 150,
+                    Width = new DataGridLength(190),
+                    MinWidth = 160,
                     CellTemplate = new FuncDataTemplate<PlayerRecord>((p, _) =>
                     {
                         if (p is null) return null;
@@ -1392,12 +1393,13 @@ public sealed partial class MainWindow : Window
             }
             if (module is PlayersModule && c.Title == "Professionalism")
             {
-                var header = CreatePlayerSortHeader(c.Title, PlayerSortKey.Professionalism);
+                var header = CreatePlayerSortHeader("Prof.", PlayerSortKey.Professionalism);
+                ToolTip.SetTip(header, Loc.S(c.Title));
                 var colourColumn = new DataGridTemplateColumn
                 {
                     Header = header,
-                    Width = new DataGridLength(152),
-                    MinWidth = 148,
+                    Width = new DataGridLength(100),
+                    MinWidth = 70,
                     CellStyleClasses = { "numeric" },
                     CellTemplate = new FuncDataTemplate<PlayerRecord>((p, _) => new TextBlock
                     {
@@ -1431,13 +1433,21 @@ public sealed partial class MainWindow : Window
                     "Acceleration" => 124,
                     _ => 144,
                 };
+                double metricMinWidth = c.Title switch
+                {
+                    "Height" => 64,
+                    "Pace" => 54,
+                    "Stamina" => 62,
+                    "Acceleration" => 84,
+                    _ => 108,
+                };
                 var header = CreatePlayerSortHeader(c.Title,
                     metricAttribute is not null ? PlayerSortKey.Attribute : PlayerSortKey.Height, metricAttribute);
                 grid.Columns.Add(new DataGridTemplateColumn
                 {
                     Header = header,
                     Width = new DataGridLength(metricWidth),
-                    MinWidth = metricWidth,
+                    MinWidth = metricMinWidth,
                     CellStyleClasses = { "numeric" },
                     CellTemplate = new FuncDataTemplate<PlayerRecord>((p, _) =>
                     {
@@ -1488,26 +1498,27 @@ public sealed partial class MainWindow : Window
 
             DataGridLength width = c.Title switch
             {
-                "Name" => new DataGridLength(1.5, DataGridLengthUnitType.Star),
+                "Name" => new DataGridLength(190),
                 "Age" => new DataGridLength(48),
                 "CA" => new DataGridLength(60),
                 "PA" => new DataGridLength(60),
                 "Professionalism" => new DataGridLength(152),
-                "Position" => new DataGridLength(0.9, DataGridLengthUnitType.Star),
-                "Club" => new DataGridLength(1.1, DataGridLengthUnitType.Star),
-                "Nationality" => new DataGridLength(0.9, DataGridLengthUnitType.Star),
+                "Position" => new DataGridLength(150),
+                "Club" => new DataGridLength(180),
+                "Nationality" => new DataGridLength(130),
                 "Asking Price" => new DataGridLength(118),
                 _ => new DataGridLength(72),
             };
             double minWidth = c.Title switch
             {
-                "Name" => 130,
-                "Club" => 110,
-                "Position" or "Nationality" => 95,
+                "Name" => 160,
+                "Club" => 155,
+                "Position" => 130,
+                "Nationality" => 110,
                 "Asking Price" => 90,
                 "Age" => 42,
-                "CA" or "PA" => 58,
-                "Professionalism" => 148,
+                "CA" or "PA" => 52,
+                "Professionalism" => 70,
                 _ => 50,
             };
             var col = new DataGridTextColumn
@@ -1609,8 +1620,8 @@ public sealed partial class MainWindow : Window
             grid.Columns.Add(new DataGridTemplateColumn
             {
                 Header = Loc.S("Personality"),
-                Width = new DataGridLength(0.85, DataGridLengthUnitType.Star),
-                MinWidth = 95,
+                Width = new DataGridLength(160),
+                MinWidth = 135,
                 CellTemplate = new FuncDataTemplate<PlayerRecord>((p, _) =>
                 {
                     var classified = p is null ? null : ScoutingMetrics.Personality(p);
@@ -1626,6 +1637,7 @@ public sealed partial class MainWindow : Window
             });
         }
 
+        foreach (var column in grid.Columns) column.CanUserResize = true;
         if (module is PlayersModule && metaToggle.IsChecked == true)
             ToolGrid.EnableSort<PlayerRecord>(grid, new Dictionary<string, Func<PlayerRecord, IComparable?>>
             {
@@ -1663,8 +1675,8 @@ public sealed partial class MainWindow : Window
             Padding = new Thickness(4, 0),
             Background = Avalonia.Media.Brushes.Transparent,
             BorderThickness = new Thickness(0),
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            HorizontalContentAlignment = HorizontalAlignment.Left,
             VerticalContentAlignment = VerticalAlignment.Center,
             Foreground = UiKit.TextSecondary,
             FontWeight = FontWeight.Normal,

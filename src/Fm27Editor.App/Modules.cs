@@ -275,15 +275,15 @@ public sealed class PlayersModule : IEditorModule
         new("CA", "CurrentAbility"),
         new("PA", "PotentialAbility"),
         new("Professionalism", "Professionalism"),
+        new("Asking Price", "DisplayAskingPrice"),
         new("Position", "PositionSummary"),
         new("Height", "Height"),
         new("Pace", "Pace"),
         new("Stamina", "Stamina"),
         new("Acceleration", "Acceleration"),
         new("Jumping Reach", "JumpingReach"),
-        new("Club", "ClubName"),
         new("Nationality", "NationalityName"),
-        new("Asking Price", "DisplayAskingPrice")
+        new("Club", "ClubName")
     ];
 
     public async Task<IReadOnlyList<object>> LoadAsync(IEditorBackend backend, CancellationToken ct) =>

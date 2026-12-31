@@ -32,8 +32,8 @@ public sealed partial class MainWindow
 internal sealed class MyClubCompositionView
 {
     static readonly DataFormat<string> PlayerDragFormat = DataFormat.CreateStringApplicationFormat("Fm27Editor.MyClub.Player");
-    const double PitchWidth = 400, PitchHeight = 620;
-    const double MarkerWidth = 68, MarkerHeight = 72;
+    const double PitchWidth = 560, PitchHeight = 760;
+    const double MarkerWidth = 90, MarkerHeight = 100;
     const int MaxPitchPlayers = 11;
     const int MaxSubstitutes = 15;
     static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
@@ -77,6 +77,8 @@ internal sealed class MyClubCompositionView
     readonly TextBox search = new() { Watermark = "Search players…", Width = 220 };
     readonly Grid rosterSearchRow = new() { ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 8, Margin = new Thickness(8, 0, 12, 8) };
     readonly DataGrid roster = ToolGrid.Create();
+    readonly DataGrid unselectedRoster = ToolGrid.Create();
+    readonly DockPanel unselectedPanel = new() { Margin = new Thickness(4, 0, 8, 8), LastChildFill = true };
     readonly StackPanel substituteRows = new() { Spacing = 4 };
     readonly Border substituteDropZone = new() { BorderBrush = UiKit.BorderSubtle, BorderThickness = new Thickness(1), Padding = new Thickness(8) };
     readonly Canvas pitch = PitchSurface.Create(PitchWidth, PitchHeight);
@@ -99,7 +101,8 @@ internal sealed class MyClubCompositionView
     readonly TextBlock rosterCount = new() { FontSize = 12, Foreground = UiKit.TextMuted, VerticalAlignment = VerticalAlignment.Center };
     readonly TextBlock emptyState = new() { FontSize = 14, Foreground = UiKit.TextMuted, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center, Margin = new Thickness(24) };
     readonly Border pitchHost;
-    readonly Grid contentGrid = new();
+    readonly Grid contentGrid = new() { RowSpacing = 8, ColumnSpacing = 8 };
+    readonly ScrollViewer contentScroll = new() { HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled, VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled };
     readonly List<Control> dataPanels = [];
     readonly List<MyClubRosterRow> allRows = [];
     readonly Dictionary<ulong, PitchAssignment> assignments = [];
@@ -135,6 +138,7 @@ internal sealed class MyClubCompositionView
     bool buildingFormation;
     bool updatingFormationPicker;
     string? selectedPresetName;
+    bool compactLayout;
 
     internal Control Root { get; }
 
@@ -215,9 +219,11 @@ internal sealed class MyClubCompositionView
         };
         Root = BuildRoot();
         ConfigureRoster();
+        ConfigureUnselectedRoster();
         WireEvents();
         emptyState.Text = Loc.S("Load game data to view this tab.");
-        Grid.SetColumnSpan(emptyState, 2);
+        Grid.SetColumnSpan(emptyState, compactLayout ? 3 : 2);
+        Grid.SetRowSpan(emptyState, compactLayout ? 2 : 1);
         contentGrid.Children.Add(emptyState);
         UpdateFormationUi();
         RefreshBench();
@@ -294,9 +300,11 @@ internal sealed class MyClubCompositionView
         var pitchHeader = new StackPanel { Margin = new Thickness(0, 2, 0, 8) };
         pitchHeader.Children.Add(pitchTitle);
         formationPanel = new DockPanel { MinWidth = 250, Margin = new Thickness(12, 0, 8, 12), LastChildFill = true };
+        pitchAndBench.HorizontalAlignment = HorizontalAlignment.Stretch;
         DockPanel.SetDock(pitchHeader, Dock.Top);
         formationPanel.Children.Add(pitchHeader);
         Grid.SetColumn(pitchHost, 0);
+        Grid.SetRow(pitchHost, 0);
         pitchAndBench.Children.Add(pitchHost);
 
         var substituteHeader = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Margin = new Thickness(8, 0, 8, 8) };
@@ -321,6 +329,7 @@ internal sealed class MyClubCompositionView
         });
         substitutePanel.Children.Add(substituteDropZone);
         Grid.SetColumn(substitutePanel, 1);
+        Grid.SetRow(substitutePanel, 0);
         pitchAndBench.Children.Add(substitutePanel);
         formationPanel.Children.Add(pitchAndBench);
 
@@ -364,16 +373,106 @@ internal sealed class MyClubCompositionView
         rightPanel.Children.Add(rosterSearchRow);
         rightPanel.Children.Add(roster);
 
+        var unselectedHeader = new TextBlock
+        {
+            Text = Loc.S("Unselected players"),
+            FontSize = 14,
+            FontWeight = FontWeight.SemiBold,
+            Foreground = UiKit.TextPrimary,
+            Margin = new Thickness(8, 2, 8, 8),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        DockPanel.SetDock(unselectedHeader, Dock.Top);
+        unselectedPanel.Children.Add(unselectedHeader);
+        unselectedPanel.Children.Add(unselectedRoster);
+
         contentGrid.ColumnDefinitions = new ColumnDefinitions("1*,1.45*");
         contentGrid.RowDefinitions = new RowDefinitions("*");
         Grid.SetColumn(formationPanel, 0); contentGrid.Children.Add(formationPanel);
         Grid.SetColumn(rightPanel, 1); contentGrid.Children.Add(rightPanel);
+        void UpdateResponsiveLayout(Size size)
+        {
+            bool useCompactLayout = size.Width < 1450;
+            if (compactLayout == useCompactLayout)
+            {
+                if (compactLayout) SetCompactRowHeights(contentScroll.Viewport.Height);
+                return;
+            }
+            compactLayout = useCompactLayout;
+            if (compactLayout)
+            {
+                pitchAndBench.Children.Remove(substitutePanel);
+                pitchAndBench.ColumnDefinitions = new ColumnDefinitions("*");
+                pitchAndBench.RowDefinitions = new RowDefinitions("*");
+                pitchAndBench.HorizontalAlignment = HorizontalAlignment.Stretch;
+                pitchAndBench.Width = double.NaN;
+                substitutePanel.Width = double.NaN;
+                substitutePanel.Height = double.NaN;
+                pitchHost.Width = double.NaN;
+                contentGrid.ColumnDefinitions = new ColumnDefinitions("*,304,281");
+                contentScroll.VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto;
+                SetCompactRowHeights(contentScroll.Viewport.Height);
+                Grid.SetColumn(pitchHost, 0);
+                Grid.SetRow(pitchHost, 0);
+                Grid.SetColumn(formationPanel, 0);
+                Grid.SetRow(formationPanel, 0);
+                Grid.SetColumn(substitutePanel, 1);
+                Grid.SetRow(substitutePanel, 0);
+                contentGrid.Children.Add(substitutePanel);
+                Grid.SetColumn(unselectedPanel, 2);
+                Grid.SetRow(unselectedPanel, 0);
+                contentGrid.Children.Add(unselectedPanel);
+                Grid.SetColumn(rightPanel, 0);
+                Grid.SetRow(rightPanel, 1);
+                Grid.SetColumnSpan(rightPanel, 3);
+                Grid.SetColumnSpan(emptyState, 3);
+                Grid.SetRowSpan(emptyState, 2);
+                if (teamPlayers.Count > 0) ApplyRosterFilter();
+            }
+            else
+            {
+                contentGrid.Children.Remove(substitutePanel);
+                contentGrid.Children.Remove(unselectedPanel);
+                pitchAndBench.Children.Add(substitutePanel);
+                pitchAndBench.ColumnDefinitions = new ColumnDefinitions("*,Auto");
+                pitchAndBench.RowDefinitions = new RowDefinitions("*");
+                pitchAndBench.Width = double.NaN;
+                pitchAndBench.HorizontalAlignment = HorizontalAlignment.Stretch;
+                substitutePanel.Width = 230;
+                substitutePanel.Height = double.NaN;
+                pitchHost.Width = double.NaN;
+                contentGrid.ColumnDefinitions = new ColumnDefinitions("1*,1.45*");
+                contentGrid.RowDefinitions = new RowDefinitions("*");
+                contentScroll.VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled;
+                roster.Height = double.NaN;
+                Grid.SetColumn(pitchHost, 0);
+                Grid.SetRow(pitchHost, 0);
+                Grid.SetColumn(substitutePanel, 1);
+                Grid.SetRow(substitutePanel, 0);
+                Grid.SetColumn(formationPanel, 0);
+                Grid.SetRow(formationPanel, 0);
+                Grid.SetColumn(rightPanel, 1);
+                Grid.SetRow(rightPanel, 0);
+                Grid.SetColumnSpan(rightPanel, 1);
+                Grid.SetColumnSpan(emptyState, 2);
+                Grid.SetRowSpan(emptyState, 1);
+            }
+        }
+        void SetCompactRowHeights(double height)
+        {
+            if (height <= 0 || double.IsInfinity(height)) height = window.Height - 180;
+            double formationHeight = Math.Clamp(height * .75, 720, 950);
+            contentGrid.RowDefinitions = new RowDefinitions($"{formationHeight.ToString(Inv)},Auto");
+        }
+        contentScroll.Content = contentGrid;
+        contentScroll.SizeChanged += (_, e) => UpdateResponsiveLayout(e.NewSize);
+        UpdateResponsiveLayout(contentGrid.Bounds.Width > 0 ? contentGrid.Bounds.Size : new Size(window.Width, window.Height - 180));
         dataPanels.Add(formationPanel);
         dataPanels.Add(rightPanel);
         var page = new DockPanel { Background = UiKit.WindowBg };
         DockPanel.SetDock(toolsPanel, Dock.Top);
         page.Children.Add(toolsPanel);
-        page.Children.Add(contentGrid);
+        page.Children.Add(contentScroll);
         var overlay = new Grid();
         overlay.Children.Add(page);
         overlay.Children.Add(dragSurface);
@@ -424,6 +523,44 @@ internal sealed class MyClubCompositionView
         }
     }
 
+    void ConfigureUnselectedRoster()
+    {
+        unselectedRoster.Columns.Clear();
+        unselectedRoster.HeadersVisibility = DataGridHeadersVisibility.None;
+        unselectedRoster.RowHeight = 80;
+        unselectedRoster.SelectionMode = DataGridSelectionMode.Single;
+        unselectedRoster.Columns.Add(new DataGridTemplateColumn
+        {
+            Width = new DataGridLength(1, DataGridLengthUnitType.Star), MinWidth = 120,
+            CellTemplate = new FuncDataTemplate<MyClubRosterRow>((row, _) =>
+            {
+                if (row is null) return null;
+                var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 1 };
+                info.Children.Add(new TextBlock
+                {
+                    Text = row.Name, FontSize = 13, Foreground = UiKit.TextPrimary,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                });
+                info.Children.Add(new TextBlock
+                {
+                    Text = Loc.F("{0} {1}", window.MyClubMetaEnabled ? "MCA" : "CA", window.MyClubMetaEnabled ? row.DisplayMca : row.Ca.ToString(Inv)),
+                    FontSize = 12, Foreground = UiKit.TextMuted,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                });
+                info.Children.Add(new TextBlock
+                {
+                    Text = row.Positions, FontSize = 11, Foreground = UiKit.TextMuted,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                });
+                var content = new Grid { ColumnDefinitions = new ColumnDefinitions("60,*"), ColumnSpacing = 8 };
+                content.Children.Add(BuildPortrait(row.Player, 54));
+                Grid.SetColumn(info, 1);
+                content.Children.Add(info);
+                return content;
+            }),
+        });
+    }
+
     void WireEvents()
     {
         clubPicker.SelectionChanged += (_, _) => { if (!updatingPickers) SelectClub((clubPicker.SelectedItem as ClubChoice)?.Club); };
@@ -435,25 +572,8 @@ internal sealed class MyClubCompositionView
             LoadSelectedPreset();
         };
         search.TextChanged += (_, _) => ApplyRosterFilter();
-        roster.SelectionChanged += (_, _) => SelectPlayer((roster.SelectedItem as MyClubRosterRow)?.Player);
-        roster.AddHandler(InputElement.PointerPressedEvent, (_, e) =>
-        {
-            var visual = roster.InputHitTest(e.GetPosition(roster)) as Visual;
-            var row = visual as DataGridRow ?? visual?.FindAncestorOfType<DataGridRow>();
-            if (e.GetCurrentPoint(roster).Properties.IsRightButtonPressed)
-            {
-                roster.ContextMenu = row?.DataContext is MyClubRosterRow contextRow ? PlayerMenu(contextRow.Player) : null;
-                return;
-            }
-            if (e.GetCurrentPoint(roster).Properties.IsLeftButtonPressed
-                && row?.DataContext is MyClubRosterRow item)
-            {
-                SelectPlayer(item.Player);
-                pointerDragPlayer = item.Player;
-                pointerDragStart = e.GetPosition(Root);
-                pointerDragMoved = false;
-            }
-        }, Avalonia.Interactivity.RoutingStrategies.Tunnel, handledEventsToo: true);
+        WirePlayerGrid(roster);
+        WirePlayerGrid(unselectedRoster);
         Root.AddHandler(InputElement.PointerMovedEvent, (_, e) =>
         {
             if (pointerDragPlayer is null || !e.GetCurrentPoint(Root).Properties.IsLeftButtonPressed) return;
@@ -547,6 +667,30 @@ internal sealed class MyClubCompositionView
             }
             draggedMarkerMoved = false;
         }, Avalonia.Interactivity.RoutingStrategies.Bubble, handledEventsToo: true);
+    }
+
+    void WirePlayerGrid(DataGrid source)
+    {
+        source.SelectionMode = DataGridSelectionMode.Single;
+        source.SelectionChanged += (_, _) => SelectPlayer((source.SelectedItem as MyClubRosterRow)?.Player);
+        source.AddHandler(InputElement.PointerPressedEvent, (_, e) =>
+        {
+            var visual = source.InputHitTest(e.GetPosition(source)) as Visual;
+            var row = visual as DataGridRow ?? visual?.FindAncestorOfType<DataGridRow>();
+            if (e.GetCurrentPoint(source).Properties.IsRightButtonPressed)
+            {
+                source.ContextMenu = row?.DataContext is MyClubRosterRow contextRow ? PlayerMenu(contextRow.Player) : null;
+                return;
+            }
+            if (e.GetCurrentPoint(source).Properties.IsLeftButtonPressed
+                && row?.DataContext is MyClubRosterRow item)
+            {
+                SelectPlayer(item.Player);
+                pointerDragPlayer = item.Player;
+                pointerDragStart = e.GetPosition(Root);
+                pointerDragMoved = false;
+            }
+        }, Avalonia.Interactivity.RoutingStrategies.Tunnel, handledEventsToo: true);
     }
 
     public void RefreshFromCurrentGame()
@@ -724,11 +868,16 @@ internal sealed class MyClubCompositionView
     {
         var query = MainWindow.Fold(search.Text?.Trim() ?? "");
         var benchAddresses = substitutes.OfType<PlayerRecord>().Select(p => p.Address).ToHashSet();
-        var visible = allRows.Where(r => !assignments.ContainsKey(r.Player.Address) && !benchAddresses.Contains(r.Player.Address));
-        if (query.Length > 0) visible = visible.Where(r => MainWindow.Fold($"{r.Name} {r.Positions}").Contains(query, StringComparison.Ordinal));
-        var rows = visible.ToList();
-        ToolGrid.SetItems(roster, rows);
-        rosterCount.Text = allRows.Count == 0 ? "" : Loc.F("{0:N0} available", rows.Count);
+        IEnumerable<MyClubRosterRow> matches = allRows;
+        if (query.Length > 0) matches = matches.Where(r => MainWindow.Fold($"{r.Name} {r.Positions}").Contains(query, StringComparison.Ordinal));
+        var allPlayers = matches.ToList();
+        var unselectedPlayers = allPlayers
+            .Where(r => !assignments.ContainsKey(r.Player.Address) && !benchAddresses.Contains(r.Player.Address))
+            .ToList();
+        ToolGrid.SetItems(roster, allPlayers);
+        ToolGrid.SetItems(unselectedRoster, unselectedPlayers);
+        roster.Height = compactLayout ? Math.Max(72, allPlayers.Count * roster.RowHeight + 40) : double.NaN;
+        rosterCount.Text = allRows.Count == 0 ? "" : Loc.F("{0:N0} players", allPlayers.Count);
     }
 
     void SortRosterRows()
@@ -745,7 +894,9 @@ internal sealed class MyClubCompositionView
     internal void RefreshMetaPresentation()
     {
         roster.Columns.Clear();
+        unselectedRoster.Columns.Clear();
         ConfigureRoster();
+        ConfigureUnselectedRoster();
         SortRosterRows();
         if (roster.CollectionView is { } view) view.SortDescriptions.Clear();
         if (teamPlayers.Count > 0) ApplyRosterFilter();
@@ -819,19 +970,24 @@ internal sealed class MyClubCompositionView
         {
             int slot = i;
             var player = substitutes[slot];
-            var row = new Grid { ColumnDefinitions = new ColumnDefinitions("38,36,*,Auto"), ColumnSpacing = 6, Height = 46 };
-            row.Children.Add(new TextBlock { Text = $"R{slot + 1}", FontSize = 12, FontWeight = FontWeight.SemiBold, Foreground = UiKit.TextSecondary, VerticalAlignment = VerticalAlignment.Center });
-            var portrait = player is null ? new Border { Width = 34, Height = 34, Background = UiKit.SurfaceAlt, CornerRadius = new CornerRadius(17) } : BuildPortrait(player, 34);
+            var row = new Grid { ColumnDefinitions = new ColumnDefinitions("38,60,*,Auto"), ColumnSpacing = 8, Height = 80 };
+            row.Children.Add(new TextBlock { Text = $"R{slot + 1}", FontSize = 13, FontWeight = FontWeight.SemiBold, Foreground = UiKit.TextSecondary, VerticalAlignment = VerticalAlignment.Center });
+            var portrait = player is null ? new Border { Width = 54, Height = 54, Background = UiKit.SurfaceAlt, CornerRadius = new CornerRadius(27) } : BuildPortrait(player, 54);
             Grid.SetColumn(portrait, 1);
             row.Children.Add(portrait);
             var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 1 };
-            info.Children.Add(new TextBlock { Text = player?.DisplayName ?? Loc.S("Empty"), FontSize = 11, Foreground = player is null ? UiKit.TextMuted : UiKit.TextPrimary, TextTrimming = TextTrimming.CharacterEllipsis });
+            info.Children.Add(new TextBlock { Text = player?.DisplayName ?? Loc.S("Empty"), FontSize = 13, Foreground = player is null ? UiKit.TextMuted : UiKit.TextPrimary, TextTrimming = TextTrimming.CharacterEllipsis });
             if (player is not null)
             {
                 string value = window.MyClubMetaEnabled
                     ? McaCalculator.IsGoalkeeper(player) ? "—" : ScoutingMetrics.McaRounded(player).ToString(Inv)
                     : player.CurrentAbility.ToString(Inv);
-                info.Children.Add(new TextBlock { Text = Loc.F("{0} {1}", window.MyClubMetaEnabled ? "MCA" : "CA", value), FontSize = 10, Foreground = UiKit.TextMuted });
+                info.Children.Add(new TextBlock { Text = Loc.F("{0} {1}", window.MyClubMetaEnabled ? "MCA" : "CA", value), FontSize = 12, Foreground = UiKit.TextMuted });
+                string positions = string.Join(", ", Enum.GetValues<PlayerPosition>()
+                    .Where(position => player.Position(position) > 10)
+                    .OrderByDescending(position => player.Position(position))
+                    .Select(PositionLabels.Short));
+                info.Children.Add(new TextBlock { Text = positions, FontSize = 12, Foreground = UiKit.TextMuted, TextTrimming = TextTrimming.CharacterEllipsis });
             }
             Grid.SetColumn(info, 2);
             row.Children.Add(info);
@@ -963,9 +1119,9 @@ internal sealed class MyClubCompositionView
                 ? McaCalculator.IsGoalkeeper(item.Player) ? "—" : ScoutingMetrics.McaRounded(item.Player).ToString(Inv)
                 : item.Player.CurrentAbility.ToString(Inv);
             var text = new StackPanel { Spacing = 1, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-            text.Children.Add(BuildPortrait(item.Player, 34));
-            text.Children.Add(new TextBlock { Text = item.Player.DisplayName, FontSize = 9, Foreground = UiKit.TextPrimary, TextTrimming = TextTrimming.CharacterEllipsis, HorizontalAlignment = HorizontalAlignment.Center, MaxWidth = MarkerWidth - 6 });
-            text.Children.Add(new TextBlock { Text = mca, FontSize = 9.5, FontWeight = FontWeight.SemiBold, Foreground = UiKit.TextPrimary, HorizontalAlignment = HorizontalAlignment.Center });
+            text.Children.Add(BuildPortrait(item.Player, 50));
+            text.Children.Add(new TextBlock { Text = item.Player.DisplayName, FontSize = 13, Foreground = UiKit.TextPrimary, TextTrimming = TextTrimming.CharacterEllipsis, HorizontalAlignment = HorizontalAlignment.Center, MaxWidth = MarkerWidth - 8 });
+            text.Children.Add(new TextBlock { Text = mca, FontSize = 14, FontWeight = FontWeight.SemiBold, Foreground = UiKit.TextPrimary, HorizontalAlignment = HorizontalAlignment.Center });
             var marker = new Border
             {
                 Width = MarkerWidth, Height = MarkerHeight, Padding = new Thickness(4, 3), CornerRadius = new CornerRadius(5),
@@ -1222,10 +1378,20 @@ internal sealed class MyClubCompositionView
         bool available = teamPlayers.Count > 0;
         bool showPitch = available && (buildingFormation || hasFormation);
         formationPanel.IsVisible = showPitch;
-        contentGrid.ColumnDefinitions[0].Width = showPitch ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
-        contentGrid.ColumnDefinitions[1].Width = new GridLength(1.45, GridUnitType.Star);
         substitutePanel.IsVisible = hasFormation && !buildingFormation;
-        pitchAndBench.ColumnDefinitions[1].Width = substitutePanel.IsVisible ? GridLength.Auto : new GridLength(0);
+        unselectedPanel.IsVisible = available && !buildingFormation;
+        if (compactLayout)
+        {
+            contentGrid.ColumnDefinitions[1].Width = substitutePanel.IsVisible ? new GridLength(304) : new GridLength(0);
+            contentGrid.ColumnDefinitions[2].Width = unselectedPanel.IsVisible ? new GridLength(281) : new GridLength(0);
+        }
+        else
+        {
+            contentGrid.ColumnDefinitions[0].Width = showPitch ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
+            contentGrid.ColumnDefinitions[1].Width = new GridLength(1.45, GridUnitType.Star);
+        }
+        if (pitchAndBench.ColumnDefinitions.Count > 1)
+            pitchAndBench.ColumnDefinitions[1].Width = substitutePanel.IsVisible ? GridLength.Auto : new GridLength(0);
         formationControlsPanel.IsVisible = buildingFormation;
         selectionTools.IsVisible = hasFormation && !buildingFormation;
         squadHeader.IsVisible = !buildingFormation;
@@ -1236,8 +1402,9 @@ internal sealed class MyClubCompositionView
         roster.IsEnabled = available && !buildingFormation;
         roster.Opacity = 1;
         roster.IsVisible = !buildingFormation;
+        unselectedRoster.IsVisible = !buildingFormation;
         search.IsEnabled = available && !buildingFormation;
-        if (available && roster.ItemsSource is null) ApplyRosterFilter();
+        if (available && (roster.ItemsSource is null || unselectedRoster.ItemsSource is null)) ApplyRosterFilter();
     }
 
     void RefreshFormationPicker(string? selectedName = null)
@@ -1448,12 +1615,13 @@ internal sealed class MyClubCompositionView
             AddToBench(player, slot);
             return;
         }
-        if (Inside(roster, e))
+        DataGrid? targetGrid = Inside(roster, e) ? roster : Inside(unselectedRoster, e) ? unselectedRoster : null;
+        if (targetGrid is not null)
         {
             int slot = Array.FindIndex(substitutes, p => p?.Address == player.Address);
             if (slot >= 0)
             {
-                var hit = roster.InputHitTest(e.GetPosition(roster)) as Visual;
+                var hit = targetGrid.InputHitTest(e.GetPosition(targetGrid)) as Visual;
                 var row = hit as DataGridRow ?? hit?.FindAncestorOfType<DataGridRow>();
                 if (row?.DataContext is MyClubRosterRow target)
                 {
@@ -1712,6 +1880,20 @@ internal sealed class MyClubCompositionView
         // Older versions stored named selections only. Restore the most recently saved
         // valid selection when no local workspace has been recorded yet.
         var workspace = MyClubWorkspaceStore.Read(key);
+        if (workspace is { Players.Count: > 0 }
+            && workspace.Players.GroupBy(player => (player.X, player.Y)).Any(group => group.Count() > 1))
+        {
+            var recoverableSelection = MyClubPresetStore.Read().LastOrDefault(preset => preset.ClubTeamKey == key
+                && preset.Players.Count >= MaxPitchPlayers
+                && preset.Formation is { Count: MaxPitchPlayers } formation
+                && formation.Any(slot => slot.Position == PlayerPosition.Goalkeeper)
+                && !preset.Players.GroupBy(player => (player.X, player.Y)).Any(group => group.Count() > 1));
+            if (recoverableSelection is not null)
+            {
+                workspace = recoverableSelection;
+                selectedPresetName = recoverableSelection.Name;
+            }
+        }
         if (workspace is null && !sessionFormationDrafts.ContainsKey(key))
         {
             workspace = MyClubPresetStore.Read().LastOrDefault(p => p.ClubTeamKey == key &&
