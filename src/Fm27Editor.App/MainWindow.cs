@@ -361,6 +361,10 @@ public sealed partial class MainWindow : Window
 
     readonly record struct ValueBands(double FirstQuartile, double Median, double ThirdQuartile, bool HasValues);
 
+    readonly record struct LeagueCaBands(int Minimum, double GreenThreshold, double BlueThreshold, bool HasValues);
+
+    readonly record struct TeamMcaBands(double Average, int TopTenThreshold, int Maximum, bool HasValues);
+
     static ValueBands Bands(IEnumerable<int> source)
     {
         var values = source.Order().ToArray();
@@ -378,6 +382,100 @@ public sealed partial class MainWindow : Window
     {
         if (!bands.HasValues) return UiKit.TextPrimary;
         return Brush(value <= bands.FirstQuartile ? "#F87171" : value <= bands.Median ? "#FACC15" : value <= bands.ThirdQuartile ? "#4ADE80" : "#38BDF8");
+    }
+
+    static LeagueCaBands LeagueBands(IEnumerable<int> source)
+    {
+        var sorted = source.Order().ToArray();
+        if (sorted.Length == 0) return default;
+        static double Quantile(int[] values, double fraction)
+        {
+            double index = (values.Length - 1) * fraction;
+            int low = (int)Math.Floor(index), high = (int)Math.Ceiling(index);
+            return values[low] + (values[high] - values[low]) * (index - low);
+        }
+        return new(sorted[0], Quantile(sorted, .40), Quantile(sorted, .75), true);
+    }
+
+    static IBrush LeagueCaColor(int value, LeagueCaBands bands)
+    {
+        if (!bands.HasValues) return UiKit.TextPrimary;
+        return value < bands.Minimum ? Brush("#F87171")
+            : value >= bands.BlueThreshold ? Brush("#38BDF8")
+            : value >= bands.GreenThreshold ? Brush("#4ADE80")
+            : Brush("#FACC15");
+    }
+
+    static TeamMcaBands TeamBands(IEnumerable<int> source)
+    {
+        var values = source.OrderDescending().ToArray();
+        return values.Length == 0
+            ? default
+            : new(values.Average(), values[Math.Min(9, values.Length - 1)], values[0], true);
+    }
+
+    static IBrush TeamMcaColor(int value, TeamMcaBands bands)
+    {
+        if (!bands.HasValues) return UiKit.TextPrimary;
+        return value > bands.Maximum ? Brush("#38BDF8")
+            : value >= bands.TopTenThreshold ? Brush("#4ADE80")
+            : value >= bands.Average ? Brush("#FACC15")
+            : Brush("#F87171");
+    }
+
+    TeamMcaBands CurrentTeamMcaBands()
+    {
+        if (backend.Data is not { } data || !ReferenceEquals(data.Session, backend.Session)) return default;
+        var humanClubAddresses = ReadCurrentHumanManagers(data.Session)
+            .Where(manager => manager.Club is not null)
+            .Select(manager => manager.Club!.Address)
+            .Distinct()
+            .ToArray();
+        if (humanClubAddresses.Length == 0) return default;
+
+        ulong? selectedClubAddress = myClubView?.SelectedClubAddress;
+        ulong clubAddress = selectedClubAddress is { } selected && humanClubAddresses.Contains(selected)
+            ? selected
+            : humanClubAddresses[0];
+        var firstTeam = data.Clubs.FirstOrDefault(club => club.Address == clubAddress)?.FirstTeam;
+        if (firstTeam is null) return default;
+
+        var teamPlayers = data.Session.ReadSquad(firstTeam.Address, data.Players);
+        return TeamBands(teamPlayers
+            .Where(player => !McaCalculator.IsGoalkeeper(player))
+            .Select(ScoutingMetrics.McaRounded));
+    }
+
+    LeagueCaBands CurrentLeagueCaBands()
+    {
+        if (backend.Data is not { } data || !ReferenceEquals(data.Session, backend.Session)) return default;
+        var players = data.Players;
+        var firstTeams = data.Clubs
+            .Select(club => (Club: club, Team: club.FirstTeam))
+            .Where(item => item.Team is not null)
+            .ToArray();
+        foreach (var manager in ReadCurrentHumanManagers(data.Session))
+        {
+            if (manager.Club is not { } controlledClub) continue;
+            var controlledTeam = firstTeams.FirstOrDefault(item => item.Club.Address == controlledClub.Address).Team;
+            if (controlledTeam is null) continue;
+            var division = players
+                .Where(player => player.PlayingTeamAddress == controlledTeam.Address && player.Division is not null)
+                .Select(player => player.Division)
+                .FirstOrDefault();
+            if (division is null) continue;
+
+            var firstTeamAddresses = firstTeams.Select(item => item.Team!.Address).ToHashSet();
+            var leaguePlayers = players
+                .Where(player => player.PlayingTeamAddress is { } teamAddress && firstTeamAddresses.Contains(teamAddress) &&
+                    player.Division?.Address == division.Address)
+                .Select(player => (int)player.CurrentAbility)
+                .OrderByDescending(ca => ca)
+                .ToArray();
+            if (leaguePlayers.Length == 0) continue;
+            return LeagueBands(leaguePlayers.Take((leaguePlayers.Length + 1) / 2));
+        }
+        return default;
     }
 
     static IBrush PriceColor(long price, long budget)
@@ -1236,12 +1334,14 @@ public sealed partial class MainWindow : Window
         if (module is null) return;
         long? transferBudget = null;
         var abilityBands = new Dictionary<string, ValueBands>();
+        LeagueCaBands leagueCaBands = default;
+        TeamMcaBands teamMcaBands = default;
         if (module is PlayersModule && PlayerColorSetting.Enabled)
         {
             var playerPopulation = backend.Data?.Players ?? rows.OfType<PlayerRecord>().ToArray();
-            abilityBands["CA"] = Bands(playerPopulation.Select(p => (int)p.CurrentAbility));
+            leagueCaBands = CurrentLeagueCaBands();
+            teamMcaBands = CurrentTeamMcaBands();
             abilityBands["PA"] = Bands(playerPopulation.Select(p => (int)p.PotentialAbility));
-            abilityBands["MCA"] = Bands(playerPopulation.Where(p => !McaCalculator.IsGoalkeeper(p)).Select(ScoutingMetrics.McaRounded));
         }
         if (module is PlayersModule && PlayerColorSetting.Enabled && PlayerColorSetting.IsFieldEnabled("AskingPrice")
             && backend.State.Status == ConnectionStatus.Connected)
@@ -1379,7 +1479,7 @@ public sealed partial class MainWindow : Window
                         return new TextBlock
                         {
                             Text = p is null ? "" : McaCalculator.IsGoalkeeper(p) ? "-" : value.ToString(Inv),
-                            Foreground = p is not null && value > 0 && ColourEnabled("MCA") ? BandColor(value, abilityBands.GetValueOrDefault("MCA")) : UiKit.TextPrimary,
+                            Foreground = p is not null && value > 0 && ColourEnabled("MCA") ? TeamMcaColor(value, teamMcaBands) : UiKit.TextPrimary,
                             HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0),
                         };
                     }),
@@ -1448,7 +1548,7 @@ public sealed partial class MainWindow : Window
                             foreground = c.Title switch
                             {
                                 "Age" when p.Age is { } age => AgeColor(age),
-                                "CA" => BandColor(p.CurrentAbility, abilityBands.GetValueOrDefault("CA")),
+                                "CA" => LeagueCaColor(p.CurrentAbility, leagueCaBands),
                                 "PA" => BandColor(p.PotentialAbility, abilityBands.GetValueOrDefault("PA")),
                                 "Asking Price" when transferBudget is { } budget && p.DisplayAskingPrice is { } price => PriceColor(price, budget),
                                 "Nationality" when value.Length > 0 => IsEuropeanCountry(value) ? Brush("#38BDF8") : Brush("#F87171"),
