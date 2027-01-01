@@ -1419,8 +1419,8 @@ public sealed partial class MainWindow : Window
                 var colourColumn = new DataGridTemplateColumn
                 {
                     Header = header,
-                    Width = new DataGridLength(100),
-                    MinWidth = 70,
+                    Width = new DataGridLength(64),
+                    MinWidth = 54,
                     CellStyleClasses = { "numeric" },
                     CellTemplate = new FuncDataTemplate<PlayerRecord>((p, _) => new TextBlock
                     {
@@ -1446,24 +1446,32 @@ public sealed partial class MainWindow : Window
                     "Jumping Reach" => PlayerAttribute.JumpingReach,
                     _ => null,
                 };
+                string compactTitle = c.Title switch
+                {
+                    "Acceleration" => "Acc.",
+                    "Jumping Reach" => "Jump.",
+                    _ => c.Title,
+                };
                 double metricWidth = c.Title switch
                 {
                     "Height" => 84,
                     "Pace" => 72,
-                    "Stamina" => 92,
-                    "Acceleration" => 124,
-                    _ => 144,
+                    "Stamina" => 78,
+                    "Acceleration" => 72,
+                    _ => 82,
                 };
                 double metricMinWidth = c.Title switch
                 {
                     "Height" => 64,
                     "Pace" => 54,
-                    "Stamina" => 62,
-                    "Acceleration" => 84,
-                    _ => 108,
+                    "Stamina" => 58,
+                    "Acceleration" => 58,
+                    _ => 64,
                 };
-                var header = CreatePlayerSortHeader(c.Title,
+                var header = CreatePlayerSortHeader(compactTitle,
                     metricAttribute is not null ? PlayerSortKey.Attribute : PlayerSortKey.Height, metricAttribute);
+                if (!string.Equals(compactTitle, c.Title, StringComparison.Ordinal))
+                    ToolTip.SetTip(header, Loc.S(c.Title));
                 grid.Columns.Add(new DataGridTemplateColumn
                 {
                     Header = header,
@@ -1523,8 +1531,8 @@ public sealed partial class MainWindow : Window
                 "Age" => new DataGridLength(48),
                 "CA" => new DataGridLength(60),
                 "PA" => new DataGridLength(60),
-                "Professionalism" => new DataGridLength(152),
-                "Position" => new DataGridLength(150),
+                "Professionalism" => new DataGridLength(64),
+                "Position" => new DataGridLength(106),
                 "Club" => new DataGridLength(180),
                 "Nationality" => new DataGridLength(130),
                 "Asking Price" => new DataGridLength(118),
@@ -1534,17 +1542,22 @@ public sealed partial class MainWindow : Window
             {
                 "Name" => 160,
                 "Club" => 155,
-                "Position" => 130,
+                "Position" => 86,
                 "Nationality" => 110,
                 "Asking Price" => 90,
                 "Age" => 42,
                 "CA" or "PA" => 52,
-                "Professionalism" => 70,
+                "Professionalism" => 54,
                 _ => 50,
             };
+            object columnHeader = c.Title == "Position"
+                ? new TextBlock { Text = "Pos.", VerticalAlignment = VerticalAlignment.Center }
+                : Loc.S(c.Title);
+            if (c.Title == "Position" && columnHeader is Control positionHeader)
+                ToolTip.SetTip(positionHeader, Loc.S("Position"));
             var col = new DataGridTextColumn
             {
-                Header = Loc.S(c.Title),
+                Header = columnHeader,
                 SortMemberPath = c.Binding,
                 Binding = c.Title == "Asking Price" ? new Binding(c.Binding) { StringFormat = "N0" } : new Binding(c.Binding),
                 Width = width,
